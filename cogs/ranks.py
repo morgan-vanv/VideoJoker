@@ -181,7 +181,7 @@ class Ranks(commands.Cog):
         role = guild.get_role(tier.role_id) if tier else None
         if role is None:
             return None
-        xp = await self.bot.db.get_xp_totals(user.id)
+        xp = await self.bot.db.get_guild_xp_totals(guild.id, user.id)
         # Worked out as if they wear just this role: the note is about this rank, and right after a promotion
         # Discord may not have told us about their new role yet
         progress = rank_progress(tiers, xp.total, {role.id})
@@ -282,9 +282,35 @@ class Ranks(commands.Cog):
         """This server's ladder in a line or two, for /setup show."""
         tiers = self.ladders.get(guild.id)
         if not tiers:
-            return "Off. `/setup ladder set` switches it on."
+            return "Off. `/setup ladder set` switches it on." + await self.history_summary(guild)
         text = " → ".join(f"{rank_label(guild, tier)} ({tier.min_xp:,} XP)" for tier in tiers)
-        return text + "".join(f"\n⚠️ {problem}" for problem in role_problems(guild, tiers))
+        text += "".join(f"\n⚠️ {problem}" for problem in role_problems(guild, tiers))
+        return text + await self.history_summary(guild)
+
+    async def history_summary(self, guild: discord.Guild) -> str:
+        """Where the XP from before XP was per server counts, as a line for /setup show."""
+        home = await self.bot.db.get_xp_history_home()
+        if home is None:
+            return "\nOld XP (from before XP was per server): counts in every server until `/setup ladder history`."
+        if home == guild.id:
+            return "\nOld XP (from before XP was per server): lives here."
+        return "\nOld XP (from before XP was per server): lives in another server."
+
+    async def claim_history(self, interaction: discord.Interaction) -> None:
+        """/setup ladder history: the old XP (one number across every server, before 2026-12) lives here from now on.
+        It can be moved again later; nothing is copied, so moving it never counts anything twice."""
+        guild = interaction.guild
+        previous = await self.bot.db.get_xp_history_home()
+        await self.bot.db.set_xp_history_home(guild.id)
+        logging.info("XP history now lives in '%s' (was %s), set by %s", guild.name, previous, interaction.user.id)
+        if previous == guild.id:
+            text = "📼 The old tapes already live here, comrade. Nothing changed."
+        else:
+            text = (
+                "📼 The old tapes live here now: everyone's XP from before XP was per server counts in "
+                f"**{guild.name}** only. Every other server counts just what's earned there."
+            )
+        await interaction.response.send_message(text, ephemeral=True)
 
     async def off(self, interaction: discord.Interaction) -> None:
         await self.bot.db.clear_rank_tiers(interaction.guild.id)
@@ -301,7 +327,7 @@ class Ranks(commands.Cog):
         """What /setup ladder tidy would do: (role changes, XP top-ups as (member, minimum XP)).
         guild.members is the whole list thanks to the members intent (bot.py). Two jobs per ranked member:
         take off extra lower ranks, and top their XP up to the minimum for the rank they wear."""
-        all_xp = await self.bot.db.get_all_total_xp()
+        all_xp = await self.bot.db.get_guild_total_xp(guild.id)
         changes, top_ups = [], []
         for member in guild.members:
             if member.bot:
@@ -353,7 +379,7 @@ class Ranks(commands.Cog):
 
         async def run(button_click: discord.Interaction) -> None:
             for member, minimum in top_ups:
-                await self.bot.db.top_up_xp(member.id, minimum)
+                await self.bot.db.top_up_guild_xp(guild.id, member.id, minimum)
             logging.info(
                 "Rank ladder: /setup ladder tidy topped up XP for %d member(s) in '%s'", len(top_ups), guild.name
             )

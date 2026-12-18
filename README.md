@@ -47,6 +47,7 @@ _Everything you set up once per server lives under `/setup`. Discord shows it on
 - **/setup ladder set [serfs] [swords] [lords] [swords_xp] [lords_xp]** (*Picks the three rank roles and the XP for the upper two.*)
 - **/setup ladder off** (*Stops handing out ranks. Nobody loses a role.*)
 - **/setup ladder tidy** (*Members wearing several ranks keep only their highest, and anyone with less XP than their rank needs is topped up to its minimum. Shows a preview first.*)
+- **/setup ladder history** (*Everyone's XP from before XP was counted per server lives in this server from now on. Until someone runs it, that old XP counts in every server.*)
 - **/setup voice set [hub] [staff]** (*Picks the personal-channel lobby and (optionally) the staff role that sees everything.*)
 - **/setup voice off** (*No new personal channels. Open ones stay until they empty; everyone's saved settings are kept.*)
 - **/setup events [channel]** (*The channel for this server's event reminders. Leave it empty to switch them off.*)
@@ -93,7 +94,7 @@ _Link your Java or Bedrock account, see who plays what, and check on the server 
 - **/mc shout [message]** (*Shouts into every awake mode's chat as `[Discord] You: message`. 50 USh to the bank (VIPs free); once every 5 minutes each, once every 30 seconds for everyone. Nobody awake to hear it = no charge. Needs the booth.*)
 
 ### Rank Ladder
-_Every message is 1 XP and every command 5 (once a minute: more commands within the minute earn nothing), and XP never resets. Your first message makes you **LOWLY SERFS**, then **SWORN SWORDS** (250 XP) and **LORDS** (1,000 XP). Ranks only go up, and you wear one at a time. When you climb, your next slash command in that server comes with a private note (only you see it) about your new rank and what it unlocks. The bot needs Manage Roles and its role above the three ranks (SETUP_GUIDE step 5). See it on `/profile`; a VIP sets it up with `/setup ladder set`._
+_Every message is 1 XP and every command 5 (once a minute: more commands within the minute earn nothing), and XP never resets. XP counts per server: chatting in one server doesn't climb another's ladder (USh is one wallet everywhere). Your first message makes you **LOWLY SERFS**, then **SWORN SWORDS** (250 XP) and **LORDS** (1,000 XP). Ranks only go up, and you wear one at a time. When you climb, your next slash command in that server comes with a private note (only you see it) about your new rank and what it unlocks. The bot needs Manage Roles and its role above the three ranks (SETUP_GUIDE step 5). See it on `/profile`; a VIP sets it up with `/setup ladder set`._
 
 ### Personal Voice Channels Cog Commands
 _Join the lobby voice channel and the VJ makes you your own voice channel and moves you in. It's yours until the last person leaves. Buttons in your channel's chat (only you can use them) set it 🔓 Open, 🔒 Locked (everyone sees it, only guests join) or 👻 Hidden (only guests see it), and ➕ lets in / ➖ removes guests. Your mode and guest list are remembered for next time. The bot needs Manage Channels and Move Members in the personal channels category. A VIP switches it on with `/setup voice set`._

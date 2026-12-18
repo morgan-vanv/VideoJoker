@@ -345,6 +345,48 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         # Added 2026-11 for the rank ladder: XP given rather than earned (see TOTAL_XP_SQL). A new column with a
         # default is forward-compatible: older code simply never looks at it.
         await self._add_column_if_missing("xp", "bonus_xp", "INTEGER NOT NULL DEFAULT 0")
+        # XP per server (Morgan, 2026-12-18: the bot now lives in several servers, and chatting in one shouldn't
+        # climb another's ladder). Same three counts as the xp table, one row per person per server.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS guild_xp (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                messages INTEGER NOT NULL DEFAULT 0,
+                commands INTEGER NOT NULL DEFAULT 0,
+                bonus INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id)
+            )
+        ''')
+        # Everyone's XP from before guild_xp existed, frozen once (we can't tell which server it was earned in).
+        # It counts in every server until a VIP gives it a home with /setup ladder history, then only there.
+        # The old xp table keeps being written too, so a rollback's older code still sees the right numbers.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS xp_history (
+                user_id INTEGER PRIMARY KEY,
+                messages INTEGER NOT NULL DEFAULT 0,
+                commands INTEGER NOT NULL DEFAULT 0,
+                bonus INTEGER NOT NULL DEFAULT 0
+            )
+        ''')
+        # One row, made with the snapshot: guild_id NULL = no home yet (the history counts everywhere)
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS xp_history_home (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                guild_id INTEGER,
+                taken_at INTEGER NOT NULL
+            )
+        ''')
+        async with self.conn.execute("SELECT 1 FROM xp_history_home") as cursor:
+            snapshot_taken = await cursor.fetchone() is not None
+        if not snapshot_taken:
+            await self.conn.execute(
+                "INSERT INTO xp_history (user_id, messages, commands, bonus) "
+                "SELECT user_id, server_xp, bot_xp, bonus_xp FROM xp"
+            )
+            await self.conn.execute(
+                "INSERT INTO xp_history_home (id, guild_id, taken_at) VALUES (1, NULL, ?)", (int(time.time()),)
+            )
+            logging.info("Database: froze everyone's XP so far as xp_history (XP counts per server from now on)")
         # Drop the old permissions table if it exists to keep the schema clean
         await self.conn.execute("DROP TABLE IF EXISTS permissions")
         await self.conn.commit()
@@ -591,6 +633,129 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
             commit=True,
         )
         return rows[0][0]
+
+    # Per-server XP (guild_xp + the frozen xp_history, see setup()). Writes also go to the old xp table, so a
+    # rollback's older code still sees everyone's XP.
+
+    # The rows that make up XP in one server: its own, plus the history while it has no home or its home is here.
+    # The ? are (guild_id, guild_id).
+    _GUILD_XP_ROWS = """
+        SELECT user_id, messages, commands, bonus FROM guild_xp WHERE guild_id = ?
+        UNION ALL
+        SELECT user_id, messages, commands, bonus FROM xp_history
+        WHERE (SELECT guild_id IS NULL OR guild_id = ? FROM xp_history_home WHERE id = 1)
+    """
+
+    @staticmethod
+    def _totals(messages: int, commands: int, bonus: int) -> XpTotals:
+        return XpTotals(messages, commands, bonus, messages * XP_PER_MESSAGE + commands * XP_PER_COMMAND + bonus)
+
+    async def _guild_xp_totals_locked(self, guild_id: int, user_id: int) -> XpTotals:
+        """get_guild_xp_totals for code that already holds self.lock."""
+        query = f"SELECT SUM(messages), SUM(commands), SUM(bonus) FROM ({self._GUILD_XP_ROWS}) WHERE user_id = ?"
+        async with self.conn.execute(query, (guild_id, guild_id, user_id)) as cursor:
+            row = await cursor.fetchone()
+        return self._totals(*(value or 0 for value in row))
+
+    async def get_guild_xp_totals(self, guild_id: int, user_id: int) -> XpTotals:
+        """Someone's XP in one server, with what it's made of (for /profile and the rank-up note)."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        async with self.lock:
+            return await self._guild_xp_totals_locked(guild_id, user_id)
+
+    async def get_all_servers_xp_totals(self, user_id: int) -> XpTotals:
+        """Someone's XP from every server added up, history included (for /profile in a DM)."""
+        rows = await self._fetch_all(
+            """
+            SELECT SUM(messages), SUM(commands), SUM(bonus) FROM (
+                SELECT messages, commands, bonus FROM guild_xp WHERE user_id = ?
+                UNION ALL
+                SELECT messages, commands, bonus FROM xp_history WHERE user_id = ?
+            )
+        """,
+            (user_id, user_id),
+        )
+        return self._totals(*(value or 0 for value in rows[0]))
+
+    async def get_guild_total_xp(self, guild_id: int) -> dict[int, int]:
+        """Everyone's total XP in one server by user id (for /leaderboard and /setup ladder tidy)."""
+        rows = await self._fetch_all(
+            f"""
+            SELECT user_id, SUM(messages) * {XP_PER_MESSAGE} + SUM(commands) * {XP_PER_COMMAND} + SUM(bonus)
+            FROM ({self._GUILD_XP_ROWS}) GROUP BY user_id
+        """,
+            (guild_id, guild_id),
+        )
+        return dict(rows)
+
+    async def _add_guild_xp(self, guild_id: Optional[int], user_id: int, column: str) -> Optional[int]:
+        """Counts one message or command (column: "messages" or "commands") in the server and in the old xp table,
+        in one transaction. Returns their new XP in that server, or None without a server (a DM)."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        legacy = {"messages": "server_xp", "commands": "bot_xp"}[column]  # also keeps column to these two names
+        async with self.lock:
+            try:
+                await self.conn.execute(
+                    f"INSERT INTO xp (user_id, {legacy}) VALUES (?, 1) "
+                    f"ON CONFLICT(user_id) DO UPDATE SET {legacy} = {legacy} + 1",
+                    (user_id,),
+                )
+                total = None
+                if guild_id is not None:
+                    await self.conn.execute(
+                        f"INSERT INTO guild_xp (guild_id, user_id, {column}) VALUES (?, ?, 1) "
+                        f"ON CONFLICT(guild_id, user_id) DO UPDATE SET {column} = {column} + 1",
+                        (guild_id, user_id),
+                    )
+                    total = (await self._guild_xp_totals_locked(guild_id, user_id)).total
+                await self.conn.commit()
+                return total
+            except Exception as e:
+                await self.conn.rollback()
+                logging.error("Database error counting %s XP for user %s: %s", column, user_id, e)
+                raise
+
+    async def add_message_xp(self, guild_id: int, user_id: int) -> int:
+        """Counts a message in a server and returns their new XP there (the rank ladder needs it right away)."""
+        return await self._add_guild_xp(guild_id, user_id, "messages")
+
+    async def add_command_xp(self, guild_id: Optional[int], user_id: int) -> Optional[int]:
+        """Counts a slash command. Returns their new XP in that server, or None for a command in a DM (it still
+        counts in the old xp table, as it always did, but belongs to no server)."""
+        return await self._add_guild_xp(guild_id, user_id, "commands")
+
+    async def top_up_guild_xp(self, guild_id: int, user_id: int, minimum: int) -> int:
+        """Raises someone's XP in a server to at least `minimum` with bonus XP there. Never lowers it.
+        Returns their new XP in that server."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        async with self.lock:
+            try:
+                totals = await self._guild_xp_totals_locked(guild_id, user_id)
+                if totals.total >= minimum:
+                    return totals.total
+                await self.conn.execute(
+                    "INSERT INTO guild_xp (guild_id, user_id, bonus) VALUES (?, ?, ?) "
+                    "ON CONFLICT(guild_id, user_id) DO UPDATE SET bonus = bonus + excluded.bonus",
+                    (guild_id, user_id, minimum - totals.total),
+                )
+                await self.conn.commit()
+                return minimum
+            except Exception as e:
+                await self.conn.rollback()
+                logging.error("Database error topping up XP for user %s in guild %s: %s", user_id, guild_id, e)
+                raise
+
+    async def get_xp_history_home(self) -> Optional[int]:
+        """The server the old XP (from before XP was per server) belongs to, or None if it counts everywhere."""
+        rows = await self._fetch_all("SELECT guild_id FROM xp_history_home WHERE id = 1")
+        return rows[0][0] if rows else None
+
+    async def set_xp_history_home(self, guild_id: int) -> None:
+        """Gives the old XP a home: from now on it only counts in this server."""
+        await self._execute("UPDATE xp_history_home SET guild_id = ? WHERE id = 1", (guild_id,))
 
     # Reaction Role Methods
     async def add_reaction_role(self, message_id: int, emoji: str, role_id: int) -> None:

@@ -37,7 +37,7 @@ class Utility(Cog, name="Utility"):
         if message.author.bot or message.guild is None:
             return
         # Every message counts (1 XP, see core/database.py)
-        total = await self.bot.db.add_server_xp(message.author.id, 1)
+        total = await self.bot.db.add_message_xp(message.guild.id, message.author.id)
         # Tell anyone who cares (the rank ladder, cogs/ranks.py) about the new total. dispatch("x") calls
         # every listener named on_x, the same way Discord's own events reach on_message.
         self.bot.dispatch("xp_gained", message.author, total)
@@ -51,21 +51,22 @@ class Utility(Cog, name="Utility"):
         # A completed command earns XP (5, see core/database.py), but at most once a minute per person
         if interaction.user.bot:
             return
-        total = await self.reward_command(interaction.user)
+        total = await self.reward_command(interaction.user, interaction.guild_id)
         if interaction.guild is not None:
             # Tell the rank ladder (cogs/ranks.py) about every finished command in a server, even one that earned no
             # XP: it promotes them if the XP earned a rank, then shows any rank-up note waiting for them. One event
             # with both jobs (instead of xp_gained here too) so they happen in that order, and only once.
             self.bot.dispatch("slash_command_finished", interaction, total)
 
-    async def reward_command(self, user: discord.Member | discord.User) -> Optional[int]:
-        """Counts a command for XP if the cooldown allows it. Returns the new XP total, or None if this one was too
-        soon after the last reward (then nothing changes)."""
+    async def reward_command(self, user: discord.Member | discord.User, guild_id: Optional[int]) -> Optional[int]:
+        """Counts a command for XP (in this server; guild_id is None in DMs) if the cooldown allows it. Returns the
+        new XP total in that server, or None if this one was too soon after the last reward (then nothing changes).
+        The cooldown is per person, not per server, so hopping between servers doesn't earn more."""
         now = time.monotonic()
         if not command_xp_due(self.last_command_xp.get(user.id), now, COMMAND_XP_COOLDOWN_SECONDS):
             return None
         self.last_command_xp[user.id] = now
-        return await self.bot.db.add_bot_xp(user.id, 1)
+        return await self.bot.db.add_command_xp(guild_id, user.id)
 
     @app_commands.command(name='profile', description="Your XP, rank, USh, payments and game accounts (or someone's)")
     @app_commands.describe(user="Whose profile (leave empty for yours)")
@@ -77,7 +78,11 @@ class Utility(Cog, name="Utility"):
             return
         guild = interaction.guild  # None in DMs: then there's no ladder and no server place to show
         member = guild.get_member(target_user.id) if guild else None  # None too if they've left this server
-        xp = await self.bot.db.get_xp_totals(target_user.id)
+        # XP is per server; in a DM there's no server, so it's every server's added up
+        if guild:
+            xp = await self.bot.db.get_guild_xp_totals(guild.id, target_user.id)
+        else:
+            xp = await self.bot.db.get_all_servers_xp_totals(target_user.id)
         balance = await self.bot.db.get_balance(target_user.id)
 
         description = []
@@ -93,7 +98,7 @@ class Utility(Cog, name="Utility"):
 
             description += [lines.rank_line(progress, label), lines.progress_line(progress, label)]
         if guild is not None:
-            board = server_board(guild, await self.bot.db.get_all_total_xp())
+            board = server_board(guild, await self.bot.db.get_guild_total_xp(guild.id))
             description.append(lines.xp_line(xp.total, place_of(board, target_user.id), len(board)))
         else:
             description.append(lines.xp_line(xp.total, None, None))
@@ -171,7 +176,7 @@ class Utility(Cog, name="Utility"):
         guild = interaction.guild
         # Both boards are worked out now, so a button click never needs the database
         boards = {
-            "xp": server_board(guild, await self.bot.db.get_all_total_xp()),
+            "xp": server_board(guild, await self.bot.db.get_guild_total_xp(guild.id)),
             "ush": server_board(guild, await self.bot.db.get_all_balances()),
         }
 

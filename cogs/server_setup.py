@@ -6,7 +6,7 @@ people who can Manage Server (the server owner can show it to another role in Se
 VideoJoker). Every subcommand is VIP-only on top of that, like the old commands were.
 
     /setup show                                  everything set up in this server, and anything that's wrong
-    /setup ladder set | off | tidy               the XP rank ladder              (was /ladder setup, off, tidy)
+    /setup ladder set | off | tidy | history     the XP rank ladder              (was /ladder setup, off, tidy)
     /setup voice set | off                       personal voice channels         (was /personalvc setup, off)
     /setup events [channel]                      event reminders                 (was /seteventalerts)
     /setup minecraft marquee | welcome | postcards                               (was /mc marquee, welcome, postcards)
@@ -118,6 +118,12 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
     async def ladder_tidy(self, interaction: discord.Interaction) -> None:
         if cog := await self.feature(interaction, "Ranks"):
             await cog.tidy(interaction)
+
+    @ladder.command(name="history", description="VIP: everyone's XP from before XP was per server counts here only")
+    @is_vip()
+    async def ladder_history(self, interaction: discord.Interaction) -> None:
+        if cog := await self.feature(interaction, "Ranks"):
+            await cog.claim_history(interaction)
 
     # ---- /setup voice
 
