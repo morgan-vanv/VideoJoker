@@ -26,6 +26,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.permissions import is_server_vip
 from core.database import RaffleRow
 from raffle import card, lines, rules
 
@@ -179,7 +180,9 @@ class Raffle(commands.GroupCog, group_name="raffle", group_description=lines.GRO
             if raffle is None:
                 await interaction.response.send_message(lines.NONE_RUNNING, ephemeral=True)
                 return None
-        if raffle.host_id != interaction.user.id and interaction.user.id not in self.bot.db.vips:
+        if raffle.host_id != interaction.user.id and not is_server_vip(
+            self.bot.db, interaction.user, interaction.guild
+        ):
             await interaction.response.send_message(lines.NOT_YOURS, ephemeral=True)
             return None
         return raffle
@@ -199,7 +202,7 @@ class Raffle(commands.GroupCog, group_name="raffle", group_description=lines.GRO
     @end.autocomplete("raffle")
     async def which_raffle(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         running = await self.bot.db.get_running_raffles(interaction.guild_id)
-        if interaction.user.id not in self.bot.db.vips:
+        if not is_server_vip(self.bot.db, interaction.user, interaction.guild):
             running = [raffle for raffle in running if raffle.host_id == interaction.user.id]
         typed = current.casefold()
         choices = []

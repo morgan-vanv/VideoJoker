@@ -29,6 +29,9 @@ from cogs.permissions import is_vip
 from cogs.ranks import MAX_XP
 from ranks.ladder import DEFAULT_MIN_XP
 
+# The `everywhere` option on /setup people vip, ban and reset
+EVERYWHERE = "Bot-wide VIPs only: in every server the bot is in, not just this one"
+
 FEATURE_NOT_RUNNING = "That feature isn't running right now (its part of the bot didn't load). The log says why."
 
 # /setup show, top to bottom: (field title, the cog that knows about it)
@@ -79,7 +82,13 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
                 value = await cog.setup_summary(guild)  # each feature describes its own settings
             embed.add_field(name=title, value=value[:1024], inline=False)  # Discord: 1024 characters per field
         db = self.bot.db
-        embed.add_field(name="People", value=f"VIPs: {len(db.vips)} · Banned: {len(db.banned)}", inline=False)
+        here_vips, here_banned = len(db.guild_vips.get(guild.id, ())), len(db.guild_banned.get(guild.id, ()))
+        embed.add_field(
+            name="People",
+            value=f"Here: {here_vips} VIPs (plus anyone who can Manage Server) · {here_banned} banned\n"
+            f"Everywhere: {len(db.vips)} VIPs · {len(db.banned)} banned",
+            inline=False,
+        )
         embed.set_footer(text="⚠️ marks something that stops a feature working. Change anything with /setup.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -199,26 +208,28 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
 
     # ---- /setup people (Morgan's permission commands, from cogs/permissions.py)
 
-    @people.command(name="vip", description="VIP: make someone a VIP")
-    @app_commands.describe(user="Who gets VIP")
+    @people.command(name="vip", description="VIP: make someone a VIP in this server")
+    @app_commands.describe(user="Who gets VIP", everywhere=EVERYWHERE)
     @is_vip()
-    async def people_vip(self, interaction: discord.Interaction, user: discord.User) -> None:
+    async def people_vip(self, interaction: discord.Interaction, user: discord.User, everywhere: bool = False) -> None:
         if cog := await self.feature(interaction, "Permissions"):
-            await cog.grant_vip_user(interaction, user)
+            await cog.grant_vip_user(interaction, user, everywhere)
 
-    @people.command(name="ban", description="VIP: ban someone from using the bot")
-    @app_commands.describe(user="Who gets banned from the bot")
+    @people.command(name="ban", description="VIP: ban someone from using the bot in this server")
+    @app_commands.describe(user="Who gets banned from the bot", everywhere=EVERYWHERE)
     @is_vip()
-    async def people_ban(self, interaction: discord.Interaction, user: discord.User) -> None:
+    async def people_ban(self, interaction: discord.Interaction, user: discord.User, everywhere: bool = False) -> None:
         if cog := await self.feature(interaction, "Permissions"):
-            await cog.grant_ban_user(interaction, user)
+            await cog.grant_ban_user(interaction, user, everywhere)
 
-    @people.command(name="reset", description="VIP: take away someone's VIP or ban")
-    @app_commands.describe(user="Whose VIP or ban goes")
+    @people.command(name="reset", description="VIP: take away someone's VIP or ban in this server")
+    @app_commands.describe(user="Whose VIP or ban goes", everywhere=EVERYWHERE)
     @is_vip()
-    async def people_reset(self, interaction: discord.Interaction, user: discord.User) -> None:
+    async def people_reset(
+        self, interaction: discord.Interaction, user: discord.User, everywhere: bool = False
+    ) -> None:
         if cog := await self.feature(interaction, "Permissions"):
-            await cog.reset_permissions(interaction, user)
+            await cog.reset_permissions(interaction, user, everywhere)
 
     @people.command(name="check", description="VIP: is someone a VIP, banned, or neither?")
     @app_commands.describe(user="Who to check")
