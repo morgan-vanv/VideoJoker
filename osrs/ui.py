@@ -57,13 +57,17 @@ class RegisterFlow(discord.ui.View):
             return False
         step = self.steps.pop(0)
         if step == "flexing":
-            self.log.append(lines.FLEX_QUESTION.format(channel=self.cog.flexing_channel_mention()))
+            self.log.append(
+                lines.FLEX_QUESTION.format(channel=self.cog.flexing_channel_mention(self.invocation.guild_id))
+            )
             self._set_buttons(
                 ("Set me up", discord.ButtonStyle.success, self._flex_yes),
                 ("Not now", discord.ButtonStyle.secondary, self._flex_no),
             )
         elif step == "deaths":
-            self.log.append(lines.DEATHS_QUESTION.format(channel=self.cog.deaths_channel_mention()))
+            self.log.append(
+                lines.DEATHS_QUESTION.format(channel=self.cog.deaths_channel_mention(self.invocation.guild_id))
+            )
             self._set_buttons(
                 ("Shame me", discord.ButtonStyle.danger, self._deaths_yes),
                 ("Keep my dignity", discord.ButtonStyle.secondary, self._deaths_no),
@@ -92,7 +96,7 @@ class RegisterFlow(discord.ui.View):
         # Talking to Discord about webhooks can take a moment, and an interaction must be answered within
         # 3 seconds. defer() says "got it, working on it"; then we edit the message when we're ready.
         await interaction.response.defer()
-        kit = await self.cog.flexing_kit_for(interaction.user.id, deaths)
+        kit = await self.cog.flexing_kit_for(interaction.guild_id, interaction.user.id, deaths)
         await self._answer(interaction, f"{reply}\n{kit}" if reply else kit, deferred=True)
 
     # ---- flexing
@@ -123,7 +127,9 @@ class RegisterFlow(discord.ui.View):
         await self._answer(interaction, reply)
 
     async def _clan_join(self, interaction: discord.Interaction) -> None:
-        await self._answer_clan(interaction, "joining", lines.CLAN_JOIN.format(clan=lines.CLAN_NAME))
+        await self._answer_clan(
+            interaction, "joining", lines.CLAN_JOIN.format(clan=self.cog.clan_name(interaction.guild_id))
+        )
 
     async def _clan_member(self, interaction: discord.Interaction) -> None:
         await self._answer_clan(interaction, "member", lines.CLAN_ALREADY)

@@ -61,6 +61,17 @@ class RankTierRow(NamedTuple):
     min_xp: int  # server XP needed to earn it
 
 
+class OsrsSettings(NamedTuple):
+    """One server's OSRS settings (a row of osrs_settings). None means "not set": no flexing channel = flexing off,
+    no deaths channel = deaths aren't asked about, no clan = no clan question or 🏰."""
+
+    guild_id: int
+    flexing_channel_id: Optional[int]
+    deaths_channel_id: Optional[int]
+    clan_group_id: Optional[int]  # the clan's group number on Wise Old Man
+    clan_name: Optional[str]
+
+
 class RankUpNote(NamedTuple):
     """A "you climbed a rank" note waiting for someone's next slash command (a row of rank_up_notes)."""
 
@@ -198,6 +209,26 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
             CREATE TABLE IF NOT EXISTS osrs_flexers (
                 discord_id INTEGER PRIMARY KEY,
                 enrolled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        # OSRS per server (2026-12): where flexing and deaths go and which clan, set with /setup osrs. Until then the
+        # one server in OSRS_FLEXING_CHANNEL_ID (.env) was the only one; its settings are copied here once (cogs/osrs.py).
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS osrs_settings (
+                guild_id INTEGER PRIMARY KEY,
+                flexing_channel_id INTEGER,
+                deaths_channel_id INTEGER,
+                clan_group_id INTEGER,
+                clan_name TEXT
+            )
+        ''')
+        # Who has each server's flexing webhook. osrs_flexers above is the first server's list, kept for rollbacks.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS osrs_guild_flexers (
+                guild_id INTEGER NOT NULL,
+                discord_id INTEGER NOT NULL,
+                enrolled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, discord_id)
             )
         ''')
         # The XP rank ladder, per server: tier 1 is the lowest rank (LOWLY SERFS on ours). One row per tier,
@@ -953,6 +984,71 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
 
     async def get_flexers(self) -> list[int]:
         rows = await self._fetch_all("SELECT discord_id FROM osrs_flexers ORDER BY enrolled_at")
+        return [discord_id for (discord_id,) in rows]
+
+    async def get_all_osrs_settings(self) -> list[OsrsSettings]:
+        """Every server's OSRS settings. Small: loaded once and kept in memory by cogs/osrs.py."""
+        rows = await self._fetch_all(
+            "SELECT guild_id, flexing_channel_id, deaths_channel_id, clan_group_id, clan_name FROM osrs_settings"
+        )
+        return [OsrsSettings(*row) for row in rows]
+
+    async def save_osrs_settings(self, settings: OsrsSettings) -> None:
+        """Saves (or replaces) one server's OSRS settings."""
+        await self._execute(
+            """
+            INSERT INTO osrs_settings (guild_id, flexing_channel_id, deaths_channel_id, clan_group_id, clan_name)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                flexing_channel_id = excluded.flexing_channel_id, deaths_channel_id = excluded.deaths_channel_id,
+                clan_group_id = excluded.clan_group_id, clan_name = excluded.clan_name
+        """,
+            tuple(settings),
+        )
+
+    async def import_first_osrs_server(self, settings: OsrsSettings) -> bool:
+        """Copies the .env OSRS setup in as this server's settings, with everyone on the old flexer list as its
+        flexers, in one transaction. Only if the server has no settings yet; returns True if it copied."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        async with self.lock:
+            try:
+                cursor = await self.conn.execute(
+                    "INSERT OR IGNORE INTO osrs_settings "
+                    "(guild_id, flexing_channel_id, deaths_channel_id, clan_group_id, clan_name) VALUES (?, ?, ?, ?, ?)",
+                    tuple(settings),
+                )
+                if cursor.rowcount == 0:
+                    await self.conn.rollback()
+                    return False
+                await self.conn.execute(
+                    "INSERT OR IGNORE INTO osrs_guild_flexers (guild_id, discord_id, enrolled_at) "
+                    "SELECT ?, discord_id, enrolled_at FROM osrs_flexers",
+                    (settings.guild_id,),
+                )
+                await self.conn.commit()
+                return True
+            except Exception as e:
+                await self.conn.rollback()
+                logging.error("Database error importing OSRS settings for guild %s: %s", settings.guild_id, e)
+                raise
+
+    async def add_guild_flexer(self, guild_id: int, discord_id: int) -> None:
+        """Remembers that this user has this server's flexing webhook (so they get pinged if it's replaced)."""
+        await self._execute(
+            "INSERT OR IGNORE INTO osrs_guild_flexers (guild_id, discord_id) VALUES (?, ?)", (guild_id, discord_id)
+        )
+
+    async def is_guild_flexer(self, guild_id: int, discord_id: int) -> bool:
+        rows = await self._fetch_all(
+            "SELECT 1 FROM osrs_guild_flexers WHERE guild_id = ? AND discord_id = ?", (guild_id, discord_id)
+        )
+        return bool(rows)
+
+    async def get_guild_flexers(self, guild_id: int) -> list[int]:
+        rows = await self._fetch_all(
+            "SELECT discord_id FROM osrs_guild_flexers WHERE guild_id = ? ORDER BY enrolled_at", (guild_id,)
+        )
         return [discord_id for (discord_id,) in rows]
 
     # Rank ladder methods (ranks/ladder.py has the rules; this is just storage)

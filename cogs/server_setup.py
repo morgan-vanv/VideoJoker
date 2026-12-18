@@ -10,6 +10,7 @@ VideoJoker). Every subcommand is VIP-only on top of that, like the old commands 
     /setup voice set | off                       personal voice channels         (was /personalvc setup, off)
     /setup events [channel]                      event reminders                 (was /seteventalerts)
     /setup minecraft marquee | welcome | postcards                               (was /mc marquee, welcome, postcards)
+    /setup osrs flexing | clan                   OSRS drop flexing and the clan, per server (were .env settings)
     /setup osrs-webhook                          replace a leaked flexing webhook (was /osrs rotate-webhook)
     /setup people vip | ban | reset | check | vips | banned            (was /grantvipuser, /grantbanuser, ...)
 
@@ -47,6 +48,8 @@ SHOW_ORDER = [
 @app_commands.guild_only()
 # Out of the / menu for everyone without Manage Server. Discord's own setting, so the owner can change who sees it.
 @app_commands.default_permissions(manage_guild=True)
+# Every command is a method here, and so is every helper the buttons and /setup call: many on purpose
+# pylint: disable-next=too-many-public-methods
 class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set the bot up for this server"):
     """/setup: the server's one-time settings, hidden from members"""
 
@@ -55,6 +58,7 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
     voice = app_commands.Group(name="voice", description="Personal voice channels")
     minecraft = app_commands.Group(name="minecraft", description="Minecraft: the marquee, welcomes and postcards")
     people = app_commands.Group(name="people", description="Who's a VIP and who's banned from the bot")
+    osrs = app_commands.Group(name="osrs", description="Old School RuneScape: drop flexing and the clan")
 
     def __init__(self, bot):
         logging.info("Setup cog initialized.")
@@ -198,7 +202,31 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
         if cog := await self.feature(interaction, "Minecraft"):
             await cog.set_postcards(interaction, channel)
 
-    # ---- /setup osrs-webhook
+    # ---- /setup osrs flexing | clan, and /setup osrs-webhook
+
+    @osrs.command(name="flexing", description="VIP: where OSRS drops (and deaths) get flexed. No channel = off")
+    @app_commands.describe(
+        channel="Where drops go (leave out to switch flexing off)",
+        deaths="Where deaths go, for anyone who wants theirs shown (leave out for no deaths channel)",
+    )
+    @is_vip()
+    async def osrs_flexing(
+        self,
+        interaction: discord.Interaction,
+        channel: Optional[discord.TextChannel] = None,
+        deaths: Optional[discord.TextChannel] = None,
+    ) -> None:
+        if cog := await self.feature(interaction, "Osrs"):
+            await cog.set_flexing(interaction, channel, deaths)
+
+    @osrs.command(name="clan", description="VIP: this server's OSRS clan, by its Wise Old Man group. Empty = no clan")
+    @app_commands.describe(group="The number in the group's Wise Old Man link (wiseoldman.net/groups/7117 → 7117)")
+    @is_vip()
+    async def osrs_clan(
+        self, interaction: discord.Interaction, group: Optional[app_commands.Range[int, 1, 10_000_000]] = None
+    ) -> None:
+        if cog := await self.feature(interaction, "Osrs"):
+            await cog.set_clan(interaction, group)
 
     @app_commands.command(name="osrs-webhook", description="VIP: replace a leaked OSRS flexing webhook")
     @is_vip()
