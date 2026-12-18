@@ -34,37 +34,22 @@ def _avatar(name: str) -> Optional[bytes]:
 
 
 class FlexingNotSetUp(Exception):
-    """OSRS_FLEXING_CHANNEL_ID isn't set, or points at a channel the bot can't see."""
+    """This server has no flexing channel, or it points at a channel the bot can't see."""
 
 
-def _channel_from_env(bot: discord.Client, variable: str) -> Optional[discord.TextChannel]:
-    """The text channel whose ID is in an environment variable, or None if it's not set or not found."""
-    channel_id = os.getenv(variable, "").strip()
-    if not channel_id.isdigit():
-        return None
-    channel = bot.get_channel(int(channel_id))  # from discord.py's cache: no API call
+def text_channel(bot: discord.Client, channel_id: Optional[int]) -> Optional[discord.TextChannel]:
+    """The text channel with this ID, or None if there's no ID or the bot can't see it (from discord.py's cache)."""
+    channel = bot.get_channel(channel_id) if channel_id else None
     return channel if isinstance(channel, discord.TextChannel) else None
 
 
-def log_settings(bot: discord.Client) -> None:
-    """Says in the log whether flexing is on. Missing or wrong settings only switch flexing off: the bot must
-    always start, because the production host rolls back a release that doesn't. Run once the bot is
-    connected, since before that discord.py doesn't know any channels yet."""
-    for variable, required in (("OSRS_FLEXING_CHANNEL_ID", True), ("OSRS_DEATHS_CHANNEL_ID", False)):
-        value = os.getenv(variable, "").strip()
-        if not value:
-            if required:
-                logging.warning("%s not set: OSRS drop flexing is off (/osrs flexing says so).", variable)
-        elif _channel_from_env(bot, variable) is None:
-            logging.warning("%s=%s isn't a text channel the bot can see: that part of flexing is off.", variable, value)
-
-
-def flexing_channels(bot: discord.Client) -> tuple[discord.TextChannel, Optional[discord.TextChannel]]:
-    """(main flexing channel, deaths channel or None). Deaths go to their own channel only if one is set."""
-    main = _channel_from_env(bot, "OSRS_FLEXING_CHANNEL_ID")
-    if main is None:
-        raise FlexingNotSetUp()
-    return main, _channel_from_env(bot, "OSRS_DEATHS_CHANNEL_ID")
+def channel_id_from_env(variable: str) -> Optional[int]:
+    """A channel ID from the bot's .env, or None if it isn't set or isn't a number. Only read once, to copy the first
+    server's setup into /setup osrs (cogs/osrs.py): the channels are per server, stored in the database, since 2026-12."""
+    value = os.getenv(variable, "").strip()
+    if value and not value.isdigit():
+        logging.warning("%s=%s isn't a channel ID: ignored.", variable, value)
+    return int(value) if value.isdigit() else None
 
 
 async def _our_webhooks(channel: discord.TextChannel, bot_user: discord.ClientUser) -> list[discord.Webhook]:
@@ -104,24 +89,23 @@ async def replace_webhook(
     return await channel.create_webhook(name=name, avatar=avatar, reason="VideoJoker: /setup osrs-webhook")
 
 
-async def add_missing_avatars(bot: discord.Client) -> None:
+async def add_missing_avatars(
+    bot: discord.Client, channels: list[tuple[discord.TextChannel, Optional[discord.TextChannel]]]
+) -> None:
     """Gives the bot's existing webhooks their picture if they have none (the first ones were made without).
-    A picture someone set by hand in Discord is left alone. Runs once at startup; problems are only logged."""
-    main, deaths = None, None
-    try:
-        main, deaths = flexing_channels(bot)
-    except FlexingNotSetUp:
-        return
-    for channel, name in ((main, WEBHOOK_NAME), (deaths, DEATHS_WEBHOOK_NAME)):
-        if channel is None:
-            continue
-        try:
-            for hook in await _our_webhooks(channel, bot.user):
-                if hook.avatar is None and _avatar(name):
-                    await hook.edit(avatar=_avatar(name), reason="VideoJoker: webhook picture")
-                    logging.info("Gave the webhook in #%s its picture.", channel.name)
-        except discord.HTTPException as error:
-            logging.warning("Couldn't check the webhook picture in #%s: %s", channel.name, error)
+    channels: every server's (flexing, deaths) pair. A picture someone set by hand in Discord is left alone.
+    Runs once at startup; problems are only logged."""
+    for main, deaths in channels:
+        for channel, name in ((main, WEBHOOK_NAME), (deaths, DEATHS_WEBHOOK_NAME)):
+            if channel is None:
+                continue
+            try:
+                for hook in await _our_webhooks(channel, bot.user):
+                    if hook.avatar is None and _avatar(name):
+                        await hook.edit(avatar=_avatar(name), reason="VideoJoker: webhook picture")
+                        logging.info("Gave the webhook in #%s its picture.", channel.name)
+            except discord.HTTPException as error:
+                logging.warning("Couldn't check the webhook picture in #%s: %s", channel.name, error)
 
 
 def build_kit(main_url: str, deaths_url: Optional[str]) -> str:
@@ -140,13 +124,14 @@ def build_kit(main_url: str, deaths_url: Optional[str]) -> str:
     return "\n".join(parts)
 
 
-async def make_kit(bot: discord.Client, deaths: bool) -> str:
-    """Builds someone's flexing kit, creating the webhook(s) the first time they're needed.
+async def make_kit(
+    bot: discord.Client, main: discord.TextChannel, deaths_channel: Optional[discord.TextChannel], deaths: bool
+) -> str:
+    """Builds someone's flexing kit for a server's channels, creating the webhook(s) the first time they're needed.
 
     deaths: whether they want their deaths posted in the deaths channel (ignored if there isn't one).
-    Raises FlexingNotSetUp, or discord.Forbidden if the bot lacks Manage Webhooks.
+    Raises discord.Forbidden if the bot lacks Manage Webhooks.
     """
-    main, deaths_channel = flexing_channels(bot)
     main_hook = await get_or_create_webhook(main, bot.user)
     deaths_hook = None
     if deaths and deaths_channel:

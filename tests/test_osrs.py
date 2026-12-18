@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from osrs import flexing, lines
+from cogs.osrs import Osrs
+from core.database import OsrsAccount, OsrsSettings
+from osrs import flexing, lines, wom
 from osrs.accounts import clean_rsn, rsn_key
 from osrs.wom import member_keys_from_group
 
@@ -158,23 +160,84 @@ async def test_flexers_are_remembered_once(db):
     assert sorted(await db.get_flexers()) == [ALICE, BOB]
 
 
-def test_flexing_off_when_not_configured(monkeypatch, caplog):
+def test_env_channel_ids_are_read_safely(monkeypatch, caplog):
+    # .env only seeds the first server's settings now; a missing or bad value must never stop the bot starting
     monkeypatch.delenv("OSRS_FLEXING_CHANNEL_ID", raising=False)
-    monkeypatch.delenv("OSRS_DEATHS_CHANNEL_ID", raising=False)
-    bot = types.SimpleNamespace(get_channel=lambda channel_id: None)
-    flexing.log_settings(bot)  # must not raise: the bot has to start with flexing unconfigured
-    assert "flexing is off" in caplog.text
-    with pytest.raises(flexing.FlexingNotSetUp):
-        flexing.flexing_channels(bot)
-
-
-def test_bad_channel_id_switches_flexing_off(monkeypatch, caplog):
+    assert flexing.channel_id_from_env("OSRS_FLEXING_CHANNEL_ID") is None
     monkeypatch.setenv("OSRS_FLEXING_CHANNEL_ID", "not-a-number")
+    assert flexing.channel_id_from_env("OSRS_FLEXING_CHANNEL_ID") is None
+    assert "isn't a channel ID" in caplog.text
+    monkeypatch.setenv("OSRS_FLEXING_CHANNEL_ID", " 123 ")
+    assert flexing.channel_id_from_env("OSRS_FLEXING_CHANNEL_ID") == 123
+
+
+def test_a_channel_the_bot_cant_see_is_none():
     bot = types.SimpleNamespace(get_channel=lambda channel_id: None)
-    flexing.log_settings(bot)
-    assert "isn't a text channel" in caplog.text
-    with pytest.raises(flexing.FlexingNotSetUp):
-        flexing.flexing_channels(bot)
+    assert flexing.text_channel(bot, 123) is None
+    assert flexing.text_channel(bot, None) is None
+
+
+# ---- the clan, per server (cogs/osrs.py)
+
+
+def account(key, clan_answer=None):
+    return OsrsAccount(key, key, True, clan_answer)
+
+
+def test_no_clan_means_nobody_is_in_it():
+    assert not Osrs.in_clan(account("swannobi", "member"), None, frozenset({"swannobi"}))
+
+
+def test_wise_old_man_says_who_is_in_a_clan():
+    assert Osrs.in_clan(account("swannobi"), 999, frozenset({"swannobi"}))
+    assert not Osrs.in_clan(account("someone"), 999, frozenset({"swannobi"}))
+    assert not Osrs.in_clan(account("someone"), 999, None)  # Wise Old Man unreachable: don't guess
+
+
+def test_saying_you_are_a_member_counts_for_the_first_clan_only():
+    # The question was always about the Ugandans, and the answer doesn't say which clan it's about
+    assert Osrs.in_clan(account("main", "member"), wom.FIRST_CLAN_GROUP_ID, None)
+    assert not Osrs.in_clan(account("main", "member"), 999, None)
+    assert Osrs.asks_clan_question(wom.FIRST_CLAN_GROUP_ID)
+    assert not Osrs.asks_clan_question(999) and not Osrs.asks_clan_question(None)
+
+
+def test_clan_name_comes_from_wise_old_man():
+    group = {"name": "Ugandans", "memberships": [{"player": {"username": "Iron_Morph"}}]}
+    assert member_keys_from_group(group) == frozenset({rsn_key("Iron Morph")})
+
+
+# ---- database: osrs_settings and osrs_guild_flexers
+
+GUILD, OTHER_GUILD = 500, 600
+
+
+async def test_osrs_settings_are_per_server(db):
+    await db.save_osrs_settings(OsrsSettings(GUILD, 1, None, 7117, "Ugandans"))
+    await db.save_osrs_settings(OsrsSettings(OTHER_GUILD, 2, 3, None, None))
+    await db.save_osrs_settings(OsrsSettings(GUILD, 4, 5, None, None))  # replaced, not added
+    assert sorted(await db.get_all_osrs_settings()) == [
+        OsrsSettings(GUILD, 4, 5, None, None),
+        OsrsSettings(OTHER_GUILD, 2, 3, None, None),
+    ]
+
+
+async def test_the_first_server_is_imported_once_with_its_flexers(db):
+    await db.add_flexer(ALICE)  # the old, one-server list
+    first = OsrsSettings(GUILD, 1, 2, 7117, "Ugandans")
+    assert await db.import_first_osrs_server(first)
+    assert await db.get_guild_flexers(GUILD) == [ALICE]
+    await db.save_osrs_settings(first._replace(flexing_channel_id=None))  # a VIP switches flexing off
+    assert not await db.import_first_osrs_server(first)  # a restart doesn't switch it back on
+    assert (await db.get_all_osrs_settings())[0].flexing_channel_id is None
+
+
+async def test_flexers_are_per_server(db):
+    await db.add_guild_flexer(GUILD, ALICE)
+    await db.add_guild_flexer(GUILD, ALICE)
+    await db.add_guild_flexer(OTHER_GUILD, BOB)
+    assert await db.is_guild_flexer(GUILD, ALICE) and not await db.is_guild_flexer(OTHER_GUILD, ALICE)
+    assert await db.get_guild_flexers(GUILD) == [ALICE]
 
 
 def test_webhook_pictures_exist():

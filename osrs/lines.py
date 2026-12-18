@@ -3,7 +3,7 @@
 {curly} bits are filled in by the code with .format(...).
 """
 
-CLAN_NAME = "Ugandans"
+CLAN_NAME = "Ugandans"  # the first clan; each server can pick its own with /setup osrs clan
 DINK_SETTINGS_URL = "https://raw.githubusercontent.com/morgan-vanv/VideoJoker/main/osrs/dink-settings.json"
 
 # ---- /osrs register
@@ -56,7 +56,28 @@ NEW_DEFAULT = "⭐ **{rsn}** is now your default."
 REMOVED = "🗑️ **{rsn}** is no longer one of your accounts."
 WHOIS_NOBODY = "{member} hasn't registered any OSRS accounts."
 ACCOUNTS_LEGEND = "⭐ default · 🏰 in the clan"
+ACCOUNTS_LEGEND_NO_CLAN = "⭐ default"
 
 # ---- /setup osrs-webhook
 ROTATED_PING = "📽️ New flexing link: the old one no longer works. {mentions}: run `/osrs flexing` to get yours."
 ROTATED_DONE = "🔄 Done: the old webhook is gone and a fresh one is up. Pinged {count} flexer(s) in {channel}."
+
+# ---- /setup osrs flexing and /setup osrs clan (only VIPs see these)
+SETUP_FLEX_ON = (
+    "💰 Flexing is on: drops go to {channel}. Members get their kit from `/osrs register` or `/osrs flexing`."
+)
+SETUP_DEATHS_ON = "💀 Deaths go to {channel}, for anyone who wants theirs shown."
+SETUP_FLEX_OFF = (
+    "📼 Flexing is off here. Kits people already have still post until their webhook is deleted "
+    "(the channel's settings → Integrations → Webhooks)."
+)
+SETUP_NEEDS_WEBHOOKS = "⚠️ The VJ needs **Manage Webhooks** in {channel} before anyone can get a kit."
+SETUP_FLEX_MOVED = (
+    "📽️ Moved from {old}: kits people already have still post there. They get the new one with `/osrs flexing`."
+)
+SETUP_CLAN_ON = "🏰 The clan here is **{clan}** ({count} members on Wise Old Man). `/osrs` shows who's in it."
+SETUP_CLAN_OFF = "🏰 No clan here any more: no 🏰 on accounts, and nobody's asked to join."
+SETUP_CLAN_NOT_FOUND = (
+    "🚫 Wise Old Man has no group **{group}**, or it can't be reached right now. The number is in the group's link: "
+    "wiseoldman.net/groups/**7117**."
+)

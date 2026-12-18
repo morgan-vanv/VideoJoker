@@ -54,6 +54,8 @@ _Everything you set up once per server lives under `/setup`. Discord shows it on
 - **/setup minecraft marquee [channel]** (*Keeps a Minecraft status card in a channel, updated every couple of minutes. Empty = off.*)
 - **/setup minecraft welcome [channel] [role]** (*Welcomes people once when they get the Minecraft role from onboarding. Empty = off.*)
 - **/setup minecraft postcards [channel]** (*Posts postcards from the server: first-timers on the network, deaths and advancements on Factions. Empty = off. Needs the booth.*)
+- **/setup osrs flexing [channel] [deaths]** (*Where OSRS drops, and the deaths people opt into, get flexed in this server. No channel switches flexing off.*)
+- **/setup osrs clan [group]** (*This server's OSRS clan, by its Wise Old Man group number. Empty means no clan.*)
 - **/setup osrs-webhook** (*Replaces a leaked OSRS flexing webhook and pings everyone to grab the new one.*)
 - **/setup people vip | ban | reset [user] [everywhere]** (*Gives VIP, bans someone from the bot, or takes either away, in this server. `everywhere` does it in every server, for bot-wide VIPs only. Nobody but a bot-wide VIP can ban someone who's a VIP here.*)
 - **/setup people check [user]** / **vips** / **banned** (*Is someone a VIP or banned here; everyone with VIP; everyone banned, here and everywhere.*)
