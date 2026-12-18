@@ -94,6 +94,82 @@ def test_embed_page_without_data_says_so():
     assert error.value.service == "Spotify"
 
 
+def test_embed_error_page_is_a_temporary_failure():
+    # What Spotify's edge sends when it's having a moment: "200 OK", but no state, and a status inside
+    data = json.dumps({"props": {"pageProps": {"status": 500, "title": "Page not available"}}})
+    page = f'<html><body><script id="__NEXT_DATA__" type="application/json">{data}</script></body></html>'
+    with pytest.raises(catalogs.LinkNotReadable) as error:
+        catalogs.parse_spotify_embed(page)
+    assert error.value.temporary
+    assert "changed" not in str(error.value)  # not the "has Spotify changed it?" message
+
+
+def test_embed_blank_track_is_a_temporary_failure():
+    page = _next_data_page({"type": "track", "title": "", "name": "", "artists": []})
+    with pytest.raises(catalogs.LinkNotReadable) as error:
+        catalogs.parse_spotify_embed(page)
+    assert error.value.temporary
+
+
+def test_embed_page_redesign_is_not_temporary():
+    with pytest.raises(catalogs.LinkNotReadable) as error:
+        catalogs.parse_spotify_embed("<html><body>Spotify redesigned everything</body></html>")
+    assert not error.value.temporary
+
+
+@pytest.fixture(name="flaky_spotify")
+async def _flaky_spotify(monkeypatch):
+    """A local stand-in for Spotify's embed pages. `answers` is what each request gets, in order."""
+    monkeypatch.delenv("SPOTIFY_CLIENT_ID", raising=False)
+    monkeypatch.setattr(catalogs, "EMBED_RETRY_DELAYS", (0, 0))
+    state = {"answers": [], "requests": 0}
+    good = _next_data_page({"type": "track", "title": "Sitya Loss", "artists": [{"name": "Eddy Kenzo"}]})
+    blank = _next_data_page({"type": "track", "title": "", "artists": []})
+
+    async def embed(_request):
+        answer = state["answers"][min(state["requests"], len(state["answers"]) - 1)]
+        state["requests"] += 1
+        if answer == 404:
+            return web.Response(status=404)
+        return web.Response(text=good if answer == "good" else blank, content_type="text/html")
+
+    app = web.Application()
+    app.router.add_get("/embed/track/{track_id}", embed)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # pylint: disable=protected-access
+    client = catalogs.SpotifyClient()
+    client.EMBED = f"http://127.0.0.1:{port}/embed"
+    monkeypatch.setattr(catalogs.SpotifyClient, "_instance", client)
+    yield state
+    await runner.cleanup()
+
+
+async def test_spotify_embed_retries_a_blank_answer(flaky_spotify):
+    flaky_spotify["answers"] = ["blank", "blank", "good"]
+    tracks, _ = await sources.fetch_tracks("https://open.spotify.com/track/abc", *REQUESTER)
+    assert [t.search_query for t in tracks] == ["Eddy Kenzo - Sitya Loss"]
+    assert flaky_spotify["requests"] == 3
+
+
+async def test_spotify_embed_gives_up_after_three_tries(flaky_spotify):
+    flaky_spotify["answers"] = ["blank"]
+    with pytest.raises(catalogs.LinkNotReadable) as error:
+        await sources.fetch_tracks("https://open.spotify.com/track/abc", *REQUESTER)
+    assert error.value.temporary
+    assert flaky_spotify["requests"] == 3
+
+
+async def test_spotify_embed_does_not_retry_a_bad_link(flaky_spotify):
+    flaky_spotify["answers"] = [404]
+    with pytest.raises(catalogs.LinkNotReadable) as error:
+        await sources.fetch_tracks("https://open.spotify.com/track/abc", *REQUESTER)
+    assert not error.value.temporary
+    assert flaky_spotify["requests"] == 1
+
+
 # ---- Tidal
 
 
