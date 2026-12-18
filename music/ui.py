@@ -134,6 +134,9 @@ class NowPlayingView(discord.ui.View):
 
     async def _refresh(self, interaction: discord.Interaction) -> None:
         """Edits the card in place instead of posting a new message. Less chat spam, feels like a player."""
+        if self.player.current is None:  # the song ended (or was stopped) while this card was still up
+            await interaction.response.send_message(lines.NOTHING_PLAYING, ephemeral=True)
+            return
         self._sync_labels()
         try:
             await interaction.response.edit_message(embed=now_playing_embed(self.player), view=self)

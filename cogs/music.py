@@ -15,6 +15,7 @@ from music.sources import TrackNotFound, fetch_tracks, log_optional_settings
 from music.ui import now_playing_embed, queue_embed
 
 SHUTDOWN_TIMEOUT = 5  # seconds; Client.close() disconnects from voice after this anyway
+VOICE_CONNECT_TIMEOUT = 20  # seconds to get into a voice channel before giving up with a message
 
 
 class NotInVoice(app_commands.CheckFailure):
@@ -59,8 +60,29 @@ class Music(Cog, name="Music"):
         player = self.players.get(guild_id)
         if player is not None and not player.voice.is_connected():
             self.players.pop(guild_id, None)
+            player.forget()  # stop its play loop, so a later player never shares the voice with a ghost one
             return None
         return player
+
+    async def _connect(self, channel: discord.VoiceChannel) -> discord.VoiceClient:
+        """Joins `channel`, cleaning up after a voice connection the cog lost track of first.
+
+        discord.py keeps one voice connection per server (guild.voice_client). If ours dropped mid-song, it may
+        still be holding it while it reconnects, and channel.connect() then fails with "Already connected to a
+        voice channel" (14 times in the log by 2026-12-18). So: reuse it if it's back up, otherwise close it.
+        """
+        leftover = channel.guild.voice_client
+        if isinstance(leftover, discord.VoiceClient):
+            if leftover.is_connected():
+                if leftover.channel != channel:
+                    await leftover.move_to(channel)
+                return leftover
+            await leftover.disconnect(force=True)
+        try:
+            return await channel.connect(self_deaf=True, timeout=VOICE_CONNECT_TIMEOUT)
+        except asyncio.TimeoutError as error:
+            logging.warning("Joining voice in guild %s timed out after %s s", channel.guild.id, VOICE_CONNECT_TIMEOUT)
+            raise NotInVoice(lines.VOICE_TIMEOUT) from error
 
     async def _player_for(self, interaction: discord.Interaction, connect: bool) -> GuildPlayer:
         """Finds (or with connect=True, creates) the player, checking the user is in the same voice channel."""
@@ -69,7 +91,7 @@ class Music(Cog, name="Music"):
         if player is None:
             if not connect:
                 raise NotInVoice(lines.NOT_CONNECTED)
-            voice = await channel.connect(self_deaf=True)
+            voice = await self._connect(channel)
             player = GuildPlayer(self.bot, voice, interaction.channel)
             self.players[interaction.guild_id] = player
             return player
@@ -131,7 +153,8 @@ class Music(Cog, name="Music"):
             return
         except LinkNotReadable as error:
             logging.warning("Couldn't read the track list for %r: %s", query, error)
-            await interaction.followup.send(lines.say(lines.LINK_FAILED, service=error.service), ephemeral=True)
+            line = lines.LINK_UNAVAILABLE if error.temporary else lines.LINK_FAILED
+            await interaction.followup.send(lines.say(line, service=error.service), ephemeral=True)
             return
         except aiohttp.ClientError as error:  # anything the services didn't catch themselves
             logging.warning("Lookup failed for %r: %s", query, error)

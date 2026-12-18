@@ -34,6 +34,9 @@ YTDLP_CACHE_DIR = Path(tempfile.gettempdir()) / "videojoker-yt-dlp"
 # cache in DENO_DIR (default ~/.cache/deno) even when told not to. yt-dlp passes our environment on to Deno.
 # setdefault: if someone already set DENO_DIR themselves, theirs wins.
 os.environ.setdefault("DENO_DIR", str(Path(tempfile.gettempdir()) / "videojoker-deno"))
+# When Deno fails, it prints a stack trace with terminal colour codes, which end up in bot.log as garbage like
+# "\x1b[0m\x1b[1m" (about 2,000 lines of it by 2026-12-18). NO_COLOR is the standard "plain text, please" switch.
+os.environ.setdefault("NO_COLOR", "1")
 
 # yt-dlp rewrites the cookies file from scratch every time it finishes (YouTube keeps rotating them). Two
 # lookups at once (two servers, or a /play while the next song loads) could read a half-written file, or

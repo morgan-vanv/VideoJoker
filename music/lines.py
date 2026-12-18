@@ -29,6 +29,7 @@ IDLE_LEFT = "👋 Nothing left to play, so I've left the voice channel."
 RESTARTING = "🔄 The bot is restarting. Give it a minute, then `/play` again."
 NOT_IN_VOICE = "Join a voice channel first, then try again."
 NOT_CONNECTED = "I'm not in a voice channel. Use `/play` first."
+VOICE_TIMEOUT = "🔌 Couldn't get into the voice channel (Discord didn't answer in time). Try `/play` again."
 WRONG_CHANNEL = "I'm playing music in **{channel}**. Join that channel to use the controls."
 
 SEARCHING = "🔎 Searching for **{query}**..."
@@ -36,6 +37,7 @@ NOT_FOUND = "Couldn't find anything for **{query}**."
 LOAD_FAILED = "Couldn't play **{title}**, so I skipped it."
 TIDAL_NOT_CONFIGURED = "🎵 Tidal links aren't switched on here yet. YouTube, SoundCloud and Spotify links work."
 LINK_FAILED = "{service} wouldn't share that link. Check it (private playlists stay private)."
+LINK_UNAVAILABLE = "{service} isn't answering properly right now. Give it a minute and try that link again."
 
 
 def say(line: str | list[str], **kwargs) -> str:

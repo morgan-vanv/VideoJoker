@@ -110,6 +110,12 @@ class GuildPlayer:  # pylint: disable=too-many-instance-attributes
         if self.voice.is_connected():
             await self.voice.disconnect()
 
+    def forget(self) -> None:
+        """For a player whose voice connection is gone: stops the loop and retires its card, without touching
+        voice (the cog may already be reconnecting with a new player)."""
+        self._task.cancel()
+        self.bot.loop.create_task(self._retire_now_playing())
+
     async def repost_now_playing(self, text_channel: discord.abc.Messageable) -> None:
         """Moves the now-playing card to `text_channel` (for /nowplaying, or when /play comes from elsewhere)."""
         self.text_channel = text_channel
@@ -260,6 +266,10 @@ class GuildPlayer:  # pylint: disable=too-many-instance-attributes
     async def _announce_track(self, track: Track) -> None:
         """Retires the previous now-playing card and posts a fresh one with buttons."""
         await self._retire_now_playing()
+        if self.current is not track:
+            # The song was skipped or stopped (or the queue cleared) while the old card was being retired.
+            # The card is built from self.current, so posting now would crash the loop (seen 2026-12-15).
+            return
         self._announced_track = track
         try:
             self.now_playing_message = await self.text_channel.send(

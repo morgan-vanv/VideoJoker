@@ -15,6 +15,7 @@ import base64
 import json
 import logging
 import os
+import asyncio
 import re
 import time
 
@@ -30,14 +31,21 @@ TIDAL_LINK = re.compile(r"tidal\.com/(?:browse/)?(track|album|playlist)/([A-Za-z
 MAX_TRACKS = 500  # a link with more than this queues the first 500 (and the VJ isn't playing 500 songs anyway)
 USER_AGENT = "VideoJoker/1.0 (Discord music bot; +https://github.com/morgan-vanv/VideoJoker)"
 TIMEOUT = aiohttp.ClientTimeout(total=20)
+# Spotify's embed page sometimes answers "200 OK" with an error page or a blank track, then fine a second later
+# (2026-12-18: 10 bad answers out of 28 for one song). So a bad answer gets two more tries, this far apart.
+EMBED_RETRY_DELAYS = (1.0, 2.5)  # seconds
 
 
 class LinkNotReadable(Exception):
-    """The service wouldn't give us that link's track list. `service` is its name, for the VJ's reply."""
+    """The service wouldn't give us that link's track list. `service` is its name, for the VJ's reply.
 
-    def __init__(self, service: str, reason: str):
+    `temporary` means the service itself was having a moment (an error page, a blank answer, no connection):
+    the link is probably fine and trying again later may work. The VJ says so instead of blaming the link."""
+
+    def __init__(self, service: str, reason: str, temporary: bool = False):
         super().__init__(f"{service}: {reason}")
         self.service = service
+        self.temporary = temporary
 
 
 class TidalNotConfigured(Exception):
@@ -159,15 +167,32 @@ class SpotifyClient:
     async def _from_embed(
         self, session: aiohttp.ClientSession, kind: str, spotify_id: str, requester: tuple[int, str]
     ) -> tuple[list[Track], str | None]:
+        """Reads the embed page, trying again (EMBED_RETRY_DELAYS) when Spotify's answer is a temporary failure."""
+        for delay in (*EMBED_RETRY_DELAYS, None):
+            try:
+                name, songs, cover = await self._read_embed(session, kind, spotify_id)
+                break
+            except LinkNotReadable as error:
+                if not error.temporary or delay is None:
+                    raise
+                logging.info("Spotify embed page for a %s failed (%s); trying again in %s s", kind, error, delay)
+                await asyncio.sleep(delay)
+        tracks = [_track(title, artists, duration, cover, "spotify", requester) for title, artists, duration in songs]
+        return tracks[:MAX_TRACKS], (name or kind) if kind != "track" else None
+
+    async def _read_embed(
+        self, session: aiohttp.ClientSession, kind: str, spotify_id: str
+    ) -> tuple[str | None, list[tuple[str, str, int | None]], str | None]:
+        """One try at the embed page. A 404 means a bad (or private) link; anything else bad may pass."""
         try:
             async with session.get(f"{self.EMBED}/{kind}/{spotify_id}") as response:
                 response.raise_for_status()
                 html = await response.text()
-        except aiohttp.ClientError as error:
-            raise LinkNotReadable("Spotify", f"embed page: {error}") from error
-        name, songs, cover = parse_spotify_embed(html)
-        tracks = [_track(title, artists, duration, cover, "spotify", requester) for title, artists, duration in songs]
-        return tracks[:MAX_TRACKS], (name or kind) if kind != "track" else None
+        except aiohttp.ClientResponseError as error:
+            raise LinkNotReadable("Spotify", f"embed page: {error}", temporary=error.status >= 500) from error
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            raise LinkNotReadable("Spotify", f"embed page: {error!r}", temporary=True) from error
+        return parse_spotify_embed(html)
 
 
 _EMBED_SCRIPT = re.compile(r'<script[^>]*\bid="(__NEXT_DATA__|initial-state|resource)"[^>]*>(.*?)</script>', re.S)
@@ -181,10 +206,13 @@ def parse_spotify_embed(html: str) -> tuple[str | None, list[tuple[str, str, int
     "resource"), so we look for all three, the same way the spotify-url-info library does.
     """
     entity = None
+    page_status = None  # Spotify's own error pages still come back as "200 OK", with a status inside
     for script_id, body in _EMBED_SCRIPT.findall(html):
         try:
             if script_id == "__NEXT_DATA__":
-                entity = json.loads(body)["props"]["pageProps"]["state"]["data"]["entity"]
+                page_props = json.loads(body)["props"]["pageProps"]
+                page_status = page_props.get("status")
+                entity = page_props["state"]["data"]["entity"]
             elif script_id == "initial-state":
                 entity = json.loads(base64.b64decode(body))["data"]["entity"]
             else:
@@ -194,6 +222,8 @@ def parse_spotify_embed(html: str) -> tuple[str | None, list[tuple[str, str, int
         if isinstance(entity, dict) and entity.get("type"):
             break
         entity = None
+    if entity is None and page_status:
+        raise LinkNotReadable("Spotify", f"the embed page was an error page (status {page_status})", temporary=True)
     if entity is None:
         raise LinkNotReadable("Spotify", "no track data on the embed page (has Spotify changed it?)")
 
@@ -214,6 +244,9 @@ def parse_spotify_embed(html: str) -> tuple[str | None, list[tuple[str, str, int
         artists = ", ".join(artist["name"] for artist in entity.get("artists", []) if artist.get("name"))
         title = entity.get("title") or entity.get("name")
         songs = [(title, artists, seconds(entity.get("duration")))] if title else []
+    if not songs and not (entity.get("title") or entity.get("name")):
+        # No title, no songs: Spotify sent an empty shell of the page (seen for tracks, 2026-12-18)
+        raise LinkNotReadable("Spotify", f"the embed page had a blank {entity.get('type')}", temporary=True)
     return entity.get("name"), songs, cover
 
 

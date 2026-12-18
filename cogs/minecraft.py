@@ -197,6 +197,9 @@ class Minecraft(  # pylint: disable=too-many-public-methods,too-many-instance-at
             embed = self.status_embed(await self.check_server(), await self.check_modes())
             for settings in wanted:
                 await self.update_marquee(settings, embed)
+        except (OSError, asyncio.TimeoutError) as error:
+            # The host lost its internet for a minute (it happens): one line, not a whole traceback, since we retry
+            logging.warning("The Minecraft marquee update failed (%s); trying again next time.", error)
         except Exception:  # pylint: disable=broad-exception-caught
             logging.exception("The Minecraft marquee update failed; trying again next time.")
 
