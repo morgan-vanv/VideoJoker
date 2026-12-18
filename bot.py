@@ -56,6 +56,7 @@ class VideoJoker(commands.Bot):
             'cogs.event_alerts',
             'cogs.minecraft',
             'cogs.raffle',
+            'cogs.bug_reports',
             'cogs.server_setup',
         ]
         for extension in initial_extensions:

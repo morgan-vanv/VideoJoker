@@ -386,6 +386,27 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         ''')
+        # Bug reports (cogs/bug_reports.py): one row per /bugreport, kept even when posting it somewhere failed, so
+        # nothing reported is lost. guild_id is NULL for a report sent from a DM. status: 'open' or 'closed'.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS bug_reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER,
+                reporter_id INTEGER NOT NULL,
+                what TEXT NOT NULL,
+                doing TEXT NOT NULL DEFAULT '',
+                version TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL
+            )
+        ''')
+        # Where each server's bug reports are posted (/setup bugreports). No row: they're DMed to the OWNER instead.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS bug_report_channels (
+                guild_id INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL
+            )
+        ''')
         # Added 2026-11 for the rank ladder: XP given rather than earned (see TOTAL_XP_SQL). A new column with a
         # default is forward-compatible: older code simply never looks at it.
         await self._add_column_if_missing("xp", "bonus_xp", "INTEGER NOT NULL DEFAULT 0")
@@ -1527,3 +1548,40 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
         if state not in ('running', 'drawn', 'cancelled'):
             raise ValueError("state must be 'running', 'drawn' or 'cancelled'")
         await self._execute("UPDATE raffles SET state = ? WHERE id = ?", (state, raffle_id))
+
+    # Bug report methods (cogs/bug_reports.py)
+    async def add_bug_report(  # pylint: disable=too-many-arguments, too-many-positional-arguments  # one per column
+        self, guild_id: Optional[int], reporter_id: int, what: str, doing: str, version: str, created_at: int
+    ) -> int:
+        """Saves a new open bug report and returns its number."""
+        rows = await self._fetch_all(
+            """
+            INSERT INTO bug_reports (guild_id, reporter_id, what, doing, version, created_at)
+            VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+        """,
+            (guild_id, reporter_id, what, doing, version, created_at),
+            commit=True,
+        )
+        return rows[0][0]
+
+    async def count_open_bug_reports(self) -> int:
+        rows = await self._fetch_all("SELECT COUNT(*) FROM bug_reports WHERE status = 'open'")
+        return rows[0][0]
+
+    async def get_bug_report_channels(self) -> dict[int, int]:
+        """Every server with a bug report channel: server id -> channel id."""
+        rows = await self._fetch_all("SELECT guild_id, channel_id FROM bug_report_channels")
+        return dict(rows)
+
+    async def set_bug_report_channel(self, guild_id: int, channel_id: int) -> None:
+        await self._execute(
+            """
+            INSERT INTO bug_report_channels (guild_id, channel_id) VALUES (?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id
+        """,
+            (guild_id, channel_id),
+        )
+
+    async def clear_bug_report_channel(self, guild_id: int) -> None:
+        """Bug reports from this server go to the OWNER's DMs again."""
+        await self._execute("DELETE FROM bug_report_channels WHERE guild_id = ?", (guild_id,))

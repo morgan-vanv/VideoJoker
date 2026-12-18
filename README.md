@@ -56,6 +56,7 @@ _Everything you set up once per server lives under `/setup`. Discord shows it on
 - **/setup minecraft postcards [channel]** (*Posts postcards from the server: first-timers on the network, deaths and advancements on Factions. Empty = off. Needs the booth.*)
 - **/setup osrs flexing [channel] [deaths]** (*Where OSRS drops, and the deaths people opt into, get flexed in this server. No channel switches flexing off.*)
 - **/setup osrs clan [group]** (*This server's OSRS clan, by its Wise Old Man group number. Empty means no clan.*)
+- **/setup bugreports [channel]** (*Where `/bugreport` posts this server's reports. Leave it empty to send them to the owner's DMs (the default).*)
 - **/setup osrs-webhook** (*Replaces a leaked OSRS flexing webhook and pings everyone to grab the new one.*)
 - **/setup people vip | ban | reset [user] [everywhere]** (*Gives VIP, bans someone from the bot, or takes either away, in this server. `everywhere` does it in every server, for bot-wide VIPs only. Nobody but a bot-wide VIP can ban someone who's a VIP here.*)
 - **/setup people check [user]** / **vips** / **banned** (*Is someone a VIP or banned here; everyone with VIP; everyone banned, here and everywhere.*)
@@ -109,6 +110,10 @@ _Put up a prize, people react 🎟️ on the raffle card to enter, and the winne
 - **/raffle start [prize] [duration] [winners]** (*Starts a raffle in this channel. Duration like `30m`, `2h` or `1d 12h` (1 minute to 7 days); 1 to 5 winners.*)
 - **/raffle cancel [raffle]** (*Calls off a raffle without drawing a winner. Your own, or anyone's for VIPs.*)
 - **/raffle end [raffle]** (*Draws the winner now instead of waiting. Your own, or anyone's for VIPs.*)
+
+### Bug Reports Cog Commands
+_Reports are saved in the database first, then posted as a card in the server's report channel (`/setup bugreports`) or DMed to the bot owner. The card names the reporter without pinging. One report a minute per person._
+- **/bugreport** (*Opens a short form: what went wrong, and what you were doing. Only you see the reply, with your bug's number.*)
 
 ### Music Cog Commands
 _Plays from YouTube, SoundCloud, Spotify and Tidal links (tracks, playlists, albums) or a search. Pause/resume, skip, stop, shuffle, loop and the queue are buttons on the now-playing card._
