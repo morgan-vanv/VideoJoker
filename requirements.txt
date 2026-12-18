@@ -11,4 +11,4 @@ yt-dlp==2026.12.12
 # YouTube makes players solve JavaScript puzzles before it hands over audio. yt-dlp-ejs has the solver
 # scripts and deno runs them (yt-dlp finds it on PATH). When yt-dlp is bumped, check which yt-dlp-ejs it wants.
 yt-dlp-ejs==0.9.0
-deno==2.9.8
+deno==2.9.9
