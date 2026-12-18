@@ -118,7 +118,7 @@ class RaffleRow(NamedTuple):
     state: str  # 'running', 'drawn' or 'cancelled'
 
 
-class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here on purpose, one method per query
+class Database:  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # all SQL lives here
     """
     Manages the SQLite database and provides an in-memory cache for user roles (VIP & BANNED).
     Roles are mutually exclusive.
@@ -128,12 +128,15 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         # db_path defaults to the real database; tests pass a throwaway file instead
         self.db_path = db_path
         self.owner_id = int(os.getenv("OWNER", "0"))
-        self.vips = set()
-        self.banned = set()
+        self.vips = set()  # bot-wide VIPs: VIP in every server (Morgan and the crew)
+        self.banned = set()  # banned from the bot in every server
+        # Per server (2026-12): guild_id -> user ids. A server VIP can run that server's /setup and nothing else.
+        self.guild_vips: dict[int, set[int]] = {}
+        self.guild_banned: dict[int, set[int]] = {}
         self.conn: Optional[aiosqlite.Connection] = None
         self.lock = asyncio.Lock()
 
-    async def setup(self) -> None:
+    async def setup(self) -> None:  # pylint: disable=too-many-statements  # one CREATE TABLE per feature
         """Initializes the database, creates the table, and loads the cache."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = await aiosqlite.connect(self.db_path)
@@ -142,6 +145,16 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
             CREATE TABLE IF NOT EXISTS user_roles (
                 user_id INTEGER PRIMARY KEY,
                 role TEXT CHECK(role IN ('VIP', 'BANNED'))
+            )
+        ''')
+        # VIPs and bans for one server only (2026-12: the bot lives in several servers now). user_roles above stays
+        # the bot-wide list. Same two roles, and the same rule: one or the other, per server.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS guild_user_roles (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('VIP', 'BANNED')),
+                PRIMARY KEY (guild_id, user_id)
             )
         ''')
         await self.conn.execute('''
@@ -400,6 +413,11 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
                 elif role == 'BANNED':
                     self.banned.add(user_id)
 
+        async with self.conn.execute("SELECT guild_id, user_id, role FROM guild_user_roles") as cursor:
+            for guild_id, user_id, role in await cursor.fetchall():
+                cache = self.guild_vips if role == 'VIP' else self.guild_banned
+                cache.setdefault(guild_id, set()).add(user_id)
+
         # Owner is implicitly VIP (0 means OWNER isn't set, and 0 isn't a real user)
         if self.owner_id:
             self.vips.add(self.owner_id)
@@ -463,6 +481,33 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         if user_id != self.owner_id:
             self.vips.discard(user_id)
         self.banned.discard(user_id)
+
+    async def set_guild_user_role(self, guild_id: int, user_id: int, role: str) -> None:
+        """Makes someone a VIP, or bans them, in one server only."""
+        if role not in ('VIP', 'BANNED'):
+            raise ValueError("Role must be 'VIP' or 'BANNED'")
+        if user_id == self.owner_id and role == 'BANNED':
+            raise ValueError("The bot owner cannot be banned.")
+        await self._execute(
+            """
+            INSERT INTO guild_user_roles (guild_id, user_id, role) VALUES (?, ?, ?)
+            ON CONFLICT(guild_id, user_id) DO UPDATE SET role = excluded.role
+        """,
+            (guild_id, user_id, role),
+        )
+        added, other = (self.guild_vips, self.guild_banned) if role == 'VIP' else (self.guild_banned, self.guild_vips)
+        added.setdefault(guild_id, set()).add(user_id)
+        other.get(guild_id, set()).discard(user_id)
+
+    async def remove_guild_user_role(self, guild_id: int, user_id: int) -> None:
+        """Takes away someone's VIP or ban in one server (bot-wide ones stay)."""
+        await self._execute("DELETE FROM guild_user_roles WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
+        self.guild_vips.get(guild_id, set()).discard(user_id)
+        self.guild_banned.get(guild_id, set()).discard(user_id)
+
+    def is_banned(self, user_id: int, guild_id: Optional[int]) -> bool:
+        """Banned bot-wide, or in this server (guild_id None in DMs: only bot-wide bans count there)."""
+        return user_id in self.banned or (guild_id is not None and user_id in self.guild_banned.get(guild_id, ()))
 
     # Economy Methods
     async def get_balance(self, user_id: int) -> int:

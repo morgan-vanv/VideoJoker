@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import discord
 from discord import app_commands
 
-from cogs.permissions import is_vip_command
+from cogs.permissions import is_server_vip, is_vip_command
 from tests.real_commands import build_bot, commands_by_name
 
 
@@ -82,3 +82,41 @@ async def test_every_setup_command_hands_its_work_to_a_method_that_exists():
         inspect.signature(target).bind(object(), *range(arg_count))  # raises if the arguments don't fit
     for _title, cog_name in server_setup.SHOW_ORDER:
         assert inspect.iscoroutinefunction(cogs_by_name[cog_name].setup_summary), cog_name
+
+
+# ---- Who counts as a VIP in a server (cogs/permissions.py is_server_vip)
+
+
+def person(user_id, manage_guild=False):
+    """A stand-in for a server member: just an id and their server-wide permissions."""
+    return SimpleNamespace(id=user_id, guild_permissions=discord.Permissions(manage_guild=manage_guild))
+
+
+def roles(vips=(), guild_vips=None):
+    return SimpleNamespace(vips=set(vips), guild_vips=guild_vips or {})
+
+
+GUILD, OTHER = SimpleNamespace(id=500), SimpleNamespace(id=600)
+
+
+def test_bot_wide_vips_are_vips_everywhere_even_in_dms():
+    db = roles(vips={1})
+    assert is_server_vip(db, person(1), GUILD) and is_server_vip(db, person(1), None)
+
+
+def test_server_vips_only_in_their_server():
+    db = roles(guild_vips={500: {2}})
+    assert is_server_vip(db, person(2), GUILD)
+    assert not is_server_vip(db, person(2), OTHER)
+    assert not is_server_vip(db, person(2), None)
+
+
+def test_manage_server_makes_you_a_vip_there_only():
+    db = roles()
+    assert is_server_vip(db, person(3, manage_guild=True), GUILD)
+    assert not is_server_vip(db, person(3, manage_guild=True), None)  # a DM has no server to manage
+    assert not is_server_vip(db, person(3), GUILD)
+
+
+def test_a_plain_user_without_server_permissions_is_not_a_vip():
+    assert not is_server_vip(roles(), SimpleNamespace(id=4), GUILD)  # a User, not a Member: no guild_permissions

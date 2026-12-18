@@ -42,7 +42,7 @@ _See `DESIGNDOCUMENT.md` for information on what might come in the future_
 - **@VideoJoker ping** (*Admins: type it as a message, mentioning the bot. It answers "pong" and the version that's running. It's not a slash command, so it stays out of the `/` menu.*)
 
 ### Setup (VIPs only, hidden from everyone else's `/` menu)
-_Everything you set up once per server lives under `/setup`. Discord shows it only to people who can Manage Server; the owner can show it to another role in Server Settings → Integrations → VideoJoker. Every subcommand is VIP-only too._
+_Everything you set up once per server lives under `/setup`. Discord shows it only to people who can Manage Server; the owner can show it to another role in Server Settings → Integrations → VideoJoker. Every subcommand is VIP-only too. A VIP here is anyone who can Manage Server, anyone made a VIP for this server, or a bot-wide VIP (VIP in every server, given by another bot-wide VIP)._
 - **/setup show** (*Everything set up in this server, with ⚠️ on anything that stops a feature working. Only you see it.*)
 - **/setup ladder set [serfs] [swords] [lords] [swords_xp] [lords_xp]** (*Picks the three rank roles and the XP for the upper two.*)
 - **/setup ladder off** (*Stops handing out ranks. Nobody loses a role.*)
@@ -55,8 +55,8 @@ _Everything you set up once per server lives under `/setup`. Discord shows it on
 - **/setup minecraft welcome [channel] [role]** (*Welcomes people once when they get the Minecraft role from onboarding. Empty = off.*)
 - **/setup minecraft postcards [channel]** (*Posts postcards from the server: first-timers on the network, deaths and advancements on Factions. Empty = off. Needs the booth.*)
 - **/setup osrs-webhook** (*Replaces a leaked OSRS flexing webhook and pings everyone to grab the new one.*)
-- **/setup people vip | ban | reset [user]** (*Gives VIP, bans someone from the bot, or takes either away.*)
-- **/setup people check [user]** / **vips** / **banned** (*Is someone a VIP or banned; everyone with VIP; everyone banned.*)
+- **/setup people vip | ban | reset [user] [everywhere]** (*Gives VIP, bans someone from the bot, or takes either away, in this server. `everywhere` does it in every server, for bot-wide VIPs only. Nobody but a bot-wide VIP can ban someone who's a VIP here.*)
+- **/setup people check [user]** / **vips** / **banned** (*Is someone a VIP or banned here; everyone with VIP; everyone banned, here and everywhere.*)
 
 ### Games Cog Commands
 - **/coinflip** (*Flips a virtual coin, returning either "Heads" or "Tails."*)
