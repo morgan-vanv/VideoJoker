@@ -126,11 +126,13 @@ RSN check: 1–12 characters, letters, digits, spaces, `-` and `_` (OSRS's own r
 account exists; we trust people.
 
 ## Config
-- `.env`: `OSRS_FLEXING_CHANNEL_ID` (the channel drops post in) and, optionally, `OSRS_DEATHS_CHANNEL_ID`.
-  The old setup sent deaths to their own channel through Dink's *Death Webhook Override*. If this is set,
-  the bot makes a second webhook there and the kit includes that paste too.
-- In code, not `.env` (same for dev and prod): the clan's WOM group, 7117 (`osrs/wom.py`), and the clan name and
-  how to join ("join the **Ugandans** clan chat and apply"), which live in `osrs/lines.py` as the VJ's copy.
+- Per server, with `/setup osrs flexing [channel] [deaths]` and `/setup osrs clan [group]` (2026-12), stored in
+  `osrs_settings`. A deaths channel makes a second webhook there, and the kit includes that paste too. The clan is
+  a Wise Old Man group number; its name comes from WOM. Who has each server's kit is in `osrs_guild_flexers`.
+- `.env`'s old `OSRS_FLEXING_CHANNEL_ID` / `OSRS_DEATHS_CHANNEL_ID` are read once at startup and copied in as their
+  server's settings, with the Ugandans clan (group 7117) and the old flexer list; then they can be deleted.
+- "Already a member" answers (`clan_answer`) are about the Ugandans: the question is only asked, and the answer
+  only counts, where the clan is group 7117. Other clans get their 🏰 from Wise Old Man alone.
 
 ## Permissions and hosting contract
 - **New permission: Manage Webhooks** (add it to the prod invite). Nothing else: ephemeral replies need no

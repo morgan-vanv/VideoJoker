@@ -59,6 +59,50 @@ async def test_roles_survive_a_restart(db, tmp_path):
         await restarted.close()
 
 
+# ---- Roles per server (2026-12) ----
+
+SERVER, OTHER_SERVER = 500, 600
+
+
+async def test_server_roles_only_count_in_their_server(db):
+    await db.set_guild_user_role(SERVER, ALICE, "VIP")
+    await db.set_guild_user_role(SERVER, BOB, "BANNED")
+    assert ALICE in db.guild_vips[SERVER] and ALICE not in db.vips  # not a bot-wide VIP
+    assert db.is_banned(BOB, SERVER)
+    assert not db.is_banned(BOB, OTHER_SERVER) and not db.is_banned(BOB, None)
+
+
+async def test_bot_wide_bans_count_everywhere(db):
+    await db.set_user_role(BOB, "BANNED")
+    assert db.is_banned(BOB, SERVER) and db.is_banned(BOB, None)
+
+
+async def test_server_roles_are_one_or_the_other_and_reset(db):
+    await db.set_guild_user_role(SERVER, ALICE, "BANNED")
+    await db.set_guild_user_role(SERVER, ALICE, "VIP")
+    assert ALICE in db.guild_vips[SERVER] and not db.is_banned(ALICE, SERVER)
+    await db.remove_guild_user_role(SERVER, ALICE)
+    assert ALICE not in db.guild_vips[SERVER]
+
+
+async def test_owner_cannot_be_banned_in_a_server(db):
+    with pytest.raises(ValueError):
+        await db.set_guild_user_role(SERVER, OWNER_ID, "BANNED")
+    assert not db.is_banned(OWNER_ID, SERVER)
+
+
+async def test_server_roles_survive_a_restart(db, tmp_path):
+    await db.set_guild_user_role(SERVER, ALICE, "VIP")
+    await db.set_guild_user_role(SERVER, BOB, "BANNED")
+    restarted = Database(db_path=tmp_path / "test.db")
+    await restarted.setup()
+    try:
+        assert ALICE in restarted.guild_vips[SERVER]
+        assert restarted.is_banned(BOB, SERVER)
+    finally:
+        await restarted.close()
+
+
 # ---- Economy (USh) ----
 
 

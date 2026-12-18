@@ -148,7 +148,7 @@ class VideoJoker(commands.Bot):
                 channel_name,
             )
 
-        if interaction.user.id in self.db.banned:
+        if self.db.is_banned(interaction.user.id, interaction.guild_id):  # bot-wide, or in this server
             logging.warning(
                 "Banned user %s (ID: %s) attempted to use a command.", interaction.user.name, interaction.user.id
             )

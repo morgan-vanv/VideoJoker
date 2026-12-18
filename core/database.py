@@ -61,6 +61,17 @@ class RankTierRow(NamedTuple):
     min_xp: int  # server XP needed to earn it
 
 
+class OsrsSettings(NamedTuple):
+    """One server's OSRS settings (a row of osrs_settings). None means "not set": no flexing channel = flexing off,
+    no deaths channel = deaths aren't asked about, no clan = no clan question or 🏰."""
+
+    guild_id: int
+    flexing_channel_id: Optional[int]
+    deaths_channel_id: Optional[int]
+    clan_group_id: Optional[int]  # the clan's group number on Wise Old Man
+    clan_name: Optional[str]
+
+
 class RankUpNote(NamedTuple):
     """A "you climbed a rank" note waiting for someone's next slash command (a row of rank_up_notes)."""
 
@@ -118,7 +129,7 @@ class RaffleRow(NamedTuple):
     state: str  # 'running', 'drawn' or 'cancelled'
 
 
-class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here on purpose, one method per query
+class Database:  # pylint: disable=too-many-public-methods,too-many-instance-attributes  # all SQL lives here
     """
     Manages the SQLite database and provides an in-memory cache for user roles (VIP & BANNED).
     Roles are mutually exclusive.
@@ -128,12 +139,15 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         # db_path defaults to the real database; tests pass a throwaway file instead
         self.db_path = db_path
         self.owner_id = int(os.getenv("OWNER", "0"))
-        self.vips = set()
-        self.banned = set()
+        self.vips = set()  # bot-wide VIPs: VIP in every server (Morgan and the crew)
+        self.banned = set()  # banned from the bot in every server
+        # Per server (2026-12): guild_id -> user ids. A server VIP can run that server's /setup and nothing else.
+        self.guild_vips: dict[int, set[int]] = {}
+        self.guild_banned: dict[int, set[int]] = {}
         self.conn: Optional[aiosqlite.Connection] = None
         self.lock = asyncio.Lock()
 
-    async def setup(self) -> None:
+    async def setup(self) -> None:  # pylint: disable=too-many-statements  # one CREATE TABLE per feature
         """Initializes the database, creates the table, and loads the cache."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = await aiosqlite.connect(self.db_path)
@@ -142,6 +156,16 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
             CREATE TABLE IF NOT EXISTS user_roles (
                 user_id INTEGER PRIMARY KEY,
                 role TEXT CHECK(role IN ('VIP', 'BANNED'))
+            )
+        ''')
+        # VIPs and bans for one server only (2026-12: the bot lives in several servers now). user_roles above stays
+        # the bot-wide list. Same two roles, and the same rule: one or the other, per server.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS guild_user_roles (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('VIP', 'BANNED')),
+                PRIMARY KEY (guild_id, user_id)
             )
         ''')
         await self.conn.execute('''
@@ -185,6 +209,26 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
             CREATE TABLE IF NOT EXISTS osrs_flexers (
                 discord_id INTEGER PRIMARY KEY,
                 enrolled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        # OSRS per server (2026-12): where flexing and deaths go and which clan, set with /setup osrs. Until then the
+        # one server in OSRS_FLEXING_CHANNEL_ID (.env) was the only one; its settings are copied here once (cogs/osrs.py).
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS osrs_settings (
+                guild_id INTEGER PRIMARY KEY,
+                flexing_channel_id INTEGER,
+                deaths_channel_id INTEGER,
+                clan_group_id INTEGER,
+                clan_name TEXT
+            )
+        ''')
+        # Who has each server's flexing webhook. osrs_flexers above is the first server's list, kept for rollbacks.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS osrs_guild_flexers (
+                guild_id INTEGER NOT NULL,
+                discord_id INTEGER NOT NULL,
+                enrolled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, discord_id)
             )
         ''')
         # The XP rank ladder, per server: tier 1 is the lowest rank (LOWLY SERFS on ours). One row per tier,
@@ -345,6 +389,48 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         # Added 2026-11 for the rank ladder: XP given rather than earned (see TOTAL_XP_SQL). A new column with a
         # default is forward-compatible: older code simply never looks at it.
         await self._add_column_if_missing("xp", "bonus_xp", "INTEGER NOT NULL DEFAULT 0")
+        # XP per server (Morgan, 2026-12-18: the bot now lives in several servers, and chatting in one shouldn't
+        # climb another's ladder). Same three counts as the xp table, one row per person per server.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS guild_xp (
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                messages INTEGER NOT NULL DEFAULT 0,
+                commands INTEGER NOT NULL DEFAULT 0,
+                bonus INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id)
+            )
+        ''')
+        # Everyone's XP from before guild_xp existed, frozen once (we can't tell which server it was earned in).
+        # It counts in every server until a VIP gives it a home with /setup ladder history, then only there.
+        # The old xp table keeps being written too, so a rollback's older code still sees the right numbers.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS xp_history (
+                user_id INTEGER PRIMARY KEY,
+                messages INTEGER NOT NULL DEFAULT 0,
+                commands INTEGER NOT NULL DEFAULT 0,
+                bonus INTEGER NOT NULL DEFAULT 0
+            )
+        ''')
+        # One row, made with the snapshot: guild_id NULL = no home yet (the history counts everywhere)
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS xp_history_home (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                guild_id INTEGER,
+                taken_at INTEGER NOT NULL
+            )
+        ''')
+        async with self.conn.execute("SELECT 1 FROM xp_history_home") as cursor:
+            snapshot_taken = await cursor.fetchone() is not None
+        if not snapshot_taken:
+            await self.conn.execute(
+                "INSERT INTO xp_history (user_id, messages, commands, bonus) "
+                "SELECT user_id, server_xp, bot_xp, bonus_xp FROM xp"
+            )
+            await self.conn.execute(
+                "INSERT INTO xp_history_home (id, guild_id, taken_at) VALUES (1, NULL, ?)", (int(time.time()),)
+            )
+            logging.info("Database: froze everyone's XP so far as xp_history (XP counts per server from now on)")
         # Drop the old permissions table if it exists to keep the schema clean
         await self.conn.execute("DROP TABLE IF EXISTS permissions")
         await self.conn.commit()
@@ -357,6 +443,11 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
                     self.vips.add(user_id)
                 elif role == 'BANNED':
                     self.banned.add(user_id)
+
+        async with self.conn.execute("SELECT guild_id, user_id, role FROM guild_user_roles") as cursor:
+            for guild_id, user_id, role in await cursor.fetchall():
+                cache = self.guild_vips if role == 'VIP' else self.guild_banned
+                cache.setdefault(guild_id, set()).add(user_id)
 
         # Owner is implicitly VIP (0 means OWNER isn't set, and 0 isn't a real user)
         if self.owner_id:
@@ -421,6 +512,33 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         if user_id != self.owner_id:
             self.vips.discard(user_id)
         self.banned.discard(user_id)
+
+    async def set_guild_user_role(self, guild_id: int, user_id: int, role: str) -> None:
+        """Makes someone a VIP, or bans them, in one server only."""
+        if role not in ('VIP', 'BANNED'):
+            raise ValueError("Role must be 'VIP' or 'BANNED'")
+        if user_id == self.owner_id and role == 'BANNED':
+            raise ValueError("The bot owner cannot be banned.")
+        await self._execute(
+            """
+            INSERT INTO guild_user_roles (guild_id, user_id, role) VALUES (?, ?, ?)
+            ON CONFLICT(guild_id, user_id) DO UPDATE SET role = excluded.role
+        """,
+            (guild_id, user_id, role),
+        )
+        added, other = (self.guild_vips, self.guild_banned) if role == 'VIP' else (self.guild_banned, self.guild_vips)
+        added.setdefault(guild_id, set()).add(user_id)
+        other.get(guild_id, set()).discard(user_id)
+
+    async def remove_guild_user_role(self, guild_id: int, user_id: int) -> None:
+        """Takes away someone's VIP or ban in one server (bot-wide ones stay)."""
+        await self._execute("DELETE FROM guild_user_roles WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
+        self.guild_vips.get(guild_id, set()).discard(user_id)
+        self.guild_banned.get(guild_id, set()).discard(user_id)
+
+    def is_banned(self, user_id: int, guild_id: Optional[int]) -> bool:
+        """Banned bot-wide, or in this server (guild_id None in DMs: only bot-wide bans count there)."""
+        return user_id in self.banned or (guild_id is not None and user_id in self.guild_banned.get(guild_id, ()))
 
     # Economy Methods
     async def get_balance(self, user_id: int) -> int:
@@ -592,6 +710,129 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
         )
         return rows[0][0]
 
+    # Per-server XP (guild_xp + the frozen xp_history, see setup()). Writes also go to the old xp table, so a
+    # rollback's older code still sees everyone's XP.
+
+    # The rows that make up XP in one server: its own, plus the history while it has no home or its home is here.
+    # The ? are (guild_id, guild_id).
+    _GUILD_XP_ROWS = """
+        SELECT user_id, messages, commands, bonus FROM guild_xp WHERE guild_id = ?
+        UNION ALL
+        SELECT user_id, messages, commands, bonus FROM xp_history
+        WHERE (SELECT guild_id IS NULL OR guild_id = ? FROM xp_history_home WHERE id = 1)
+    """
+
+    @staticmethod
+    def _totals(messages: int, commands: int, bonus: int) -> XpTotals:
+        return XpTotals(messages, commands, bonus, messages * XP_PER_MESSAGE + commands * XP_PER_COMMAND + bonus)
+
+    async def _guild_xp_totals_locked(self, guild_id: int, user_id: int) -> XpTotals:
+        """get_guild_xp_totals for code that already holds self.lock."""
+        query = f"SELECT SUM(messages), SUM(commands), SUM(bonus) FROM ({self._GUILD_XP_ROWS}) WHERE user_id = ?"
+        async with self.conn.execute(query, (guild_id, guild_id, user_id)) as cursor:
+            row = await cursor.fetchone()
+        return self._totals(*(value or 0 for value in row))
+
+    async def get_guild_xp_totals(self, guild_id: int, user_id: int) -> XpTotals:
+        """Someone's XP in one server, with what it's made of (for /profile and the rank-up note)."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        async with self.lock:
+            return await self._guild_xp_totals_locked(guild_id, user_id)
+
+    async def get_all_servers_xp_totals(self, user_id: int) -> XpTotals:
+        """Someone's XP from every server added up, history included (for /profile in a DM)."""
+        rows = await self._fetch_all(
+            """
+            SELECT SUM(messages), SUM(commands), SUM(bonus) FROM (
+                SELECT messages, commands, bonus FROM guild_xp WHERE user_id = ?
+                UNION ALL
+                SELECT messages, commands, bonus FROM xp_history WHERE user_id = ?
+            )
+        """,
+            (user_id, user_id),
+        )
+        return self._totals(*(value or 0 for value in rows[0]))
+
+    async def get_guild_total_xp(self, guild_id: int) -> dict[int, int]:
+        """Everyone's total XP in one server by user id (for /leaderboard and /setup ladder tidy)."""
+        rows = await self._fetch_all(
+            f"""
+            SELECT user_id, SUM(messages) * {XP_PER_MESSAGE} + SUM(commands) * {XP_PER_COMMAND} + SUM(bonus)
+            FROM ({self._GUILD_XP_ROWS}) GROUP BY user_id
+        """,
+            (guild_id, guild_id),
+        )
+        return dict(rows)
+
+    async def _add_guild_xp(self, guild_id: Optional[int], user_id: int, column: str) -> Optional[int]:
+        """Counts one message or command (column: "messages" or "commands") in the server and in the old xp table,
+        in one transaction. Returns their new XP in that server, or None without a server (a DM)."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        legacy = {"messages": "server_xp", "commands": "bot_xp"}[column]  # also keeps column to these two names
+        async with self.lock:
+            try:
+                await self.conn.execute(
+                    f"INSERT INTO xp (user_id, {legacy}) VALUES (?, 1) "
+                    f"ON CONFLICT(user_id) DO UPDATE SET {legacy} = {legacy} + 1",
+                    (user_id,),
+                )
+                total = None
+                if guild_id is not None:
+                    await self.conn.execute(
+                        f"INSERT INTO guild_xp (guild_id, user_id, {column}) VALUES (?, ?, 1) "
+                        f"ON CONFLICT(guild_id, user_id) DO UPDATE SET {column} = {column} + 1",
+                        (guild_id, user_id),
+                    )
+                    total = (await self._guild_xp_totals_locked(guild_id, user_id)).total
+                await self.conn.commit()
+                return total
+            except Exception as e:
+                await self.conn.rollback()
+                logging.error("Database error counting %s XP for user %s: %s", column, user_id, e)
+                raise
+
+    async def add_message_xp(self, guild_id: int, user_id: int) -> int:
+        """Counts a message in a server and returns their new XP there (the rank ladder needs it right away)."""
+        return await self._add_guild_xp(guild_id, user_id, "messages")
+
+    async def add_command_xp(self, guild_id: Optional[int], user_id: int) -> Optional[int]:
+        """Counts a slash command. Returns their new XP in that server, or None for a command in a DM (it still
+        counts in the old xp table, as it always did, but belongs to no server)."""
+        return await self._add_guild_xp(guild_id, user_id, "commands")
+
+    async def top_up_guild_xp(self, guild_id: int, user_id: int, minimum: int) -> int:
+        """Raises someone's XP in a server to at least `minimum` with bonus XP there. Never lowers it.
+        Returns their new XP in that server."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        async with self.lock:
+            try:
+                totals = await self._guild_xp_totals_locked(guild_id, user_id)
+                if totals.total >= minimum:
+                    return totals.total
+                await self.conn.execute(
+                    "INSERT INTO guild_xp (guild_id, user_id, bonus) VALUES (?, ?, ?) "
+                    "ON CONFLICT(guild_id, user_id) DO UPDATE SET bonus = bonus + excluded.bonus",
+                    (guild_id, user_id, minimum - totals.total),
+                )
+                await self.conn.commit()
+                return minimum
+            except Exception as e:
+                await self.conn.rollback()
+                logging.error("Database error topping up XP for user %s in guild %s: %s", user_id, guild_id, e)
+                raise
+
+    async def get_xp_history_home(self) -> Optional[int]:
+        """The server the old XP (from before XP was per server) belongs to, or None if it counts everywhere."""
+        rows = await self._fetch_all("SELECT guild_id FROM xp_history_home WHERE id = 1")
+        return rows[0][0] if rows else None
+
+    async def set_xp_history_home(self, guild_id: int) -> None:
+        """Gives the old XP a home: from now on it only counts in this server."""
+        await self._execute("UPDATE xp_history_home SET guild_id = ? WHERE id = 1", (guild_id,))
+
     # Reaction Role Methods
     async def add_reaction_role(self, message_id: int, emoji: str, role_id: int) -> None:
         await self._execute(
@@ -743,6 +984,71 @@ class Database:  # pylint: disable=too-many-public-methods  # all SQL lives here
 
     async def get_flexers(self) -> list[int]:
         rows = await self._fetch_all("SELECT discord_id FROM osrs_flexers ORDER BY enrolled_at")
+        return [discord_id for (discord_id,) in rows]
+
+    async def get_all_osrs_settings(self) -> list[OsrsSettings]:
+        """Every server's OSRS settings. Small: loaded once and kept in memory by cogs/osrs.py."""
+        rows = await self._fetch_all(
+            "SELECT guild_id, flexing_channel_id, deaths_channel_id, clan_group_id, clan_name FROM osrs_settings"
+        )
+        return [OsrsSettings(*row) for row in rows]
+
+    async def save_osrs_settings(self, settings: OsrsSettings) -> None:
+        """Saves (or replaces) one server's OSRS settings."""
+        await self._execute(
+            """
+            INSERT INTO osrs_settings (guild_id, flexing_channel_id, deaths_channel_id, clan_group_id, clan_name)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                flexing_channel_id = excluded.flexing_channel_id, deaths_channel_id = excluded.deaths_channel_id,
+                clan_group_id = excluded.clan_group_id, clan_name = excluded.clan_name
+        """,
+            tuple(settings),
+        )
+
+    async def import_first_osrs_server(self, settings: OsrsSettings) -> bool:
+        """Copies the .env OSRS setup in as this server's settings, with everyone on the old flexer list as its
+        flexers, in one transaction. Only if the server has no settings yet; returns True if it copied."""
+        if self.conn is None:
+            raise RuntimeError("Database connection is not initialized. Did you call setup()?")
+        async with self.lock:
+            try:
+                cursor = await self.conn.execute(
+                    "INSERT OR IGNORE INTO osrs_settings "
+                    "(guild_id, flexing_channel_id, deaths_channel_id, clan_group_id, clan_name) VALUES (?, ?, ?, ?, ?)",
+                    tuple(settings),
+                )
+                if cursor.rowcount == 0:
+                    await self.conn.rollback()
+                    return False
+                await self.conn.execute(
+                    "INSERT OR IGNORE INTO osrs_guild_flexers (guild_id, discord_id, enrolled_at) "
+                    "SELECT ?, discord_id, enrolled_at FROM osrs_flexers",
+                    (settings.guild_id,),
+                )
+                await self.conn.commit()
+                return True
+            except Exception as e:
+                await self.conn.rollback()
+                logging.error("Database error importing OSRS settings for guild %s: %s", settings.guild_id, e)
+                raise
+
+    async def add_guild_flexer(self, guild_id: int, discord_id: int) -> None:
+        """Remembers that this user has this server's flexing webhook (so they get pinged if it's replaced)."""
+        await self._execute(
+            "INSERT OR IGNORE INTO osrs_guild_flexers (guild_id, discord_id) VALUES (?, ?)", (guild_id, discord_id)
+        )
+
+    async def is_guild_flexer(self, guild_id: int, discord_id: int) -> bool:
+        rows = await self._fetch_all(
+            "SELECT 1 FROM osrs_guild_flexers WHERE guild_id = ? AND discord_id = ?", (guild_id, discord_id)
+        )
+        return bool(rows)
+
+    async def get_guild_flexers(self, guild_id: int) -> list[int]:
+        rows = await self._fetch_all(
+            "SELECT discord_id FROM osrs_guild_flexers WHERE guild_id = ? ORDER BY enrolled_at", (guild_id,)
+        )
         return [discord_id for (discord_id,) in rows]
 
     # Rank ladder methods (ranks/ladder.py has the rules; this is just storage)

@@ -6,10 +6,11 @@ people who can Manage Server (the server owner can show it to another role in Se
 VideoJoker). Every subcommand is VIP-only on top of that, like the old commands were.
 
     /setup show                                  everything set up in this server, and anything that's wrong
-    /setup ladder set | off | tidy               the XP rank ladder              (was /ladder setup, off, tidy)
+    /setup ladder set | off | tidy | history     the XP rank ladder              (was /ladder setup, off, tidy)
     /setup voice set | off                       personal voice channels         (was /personalvc setup, off)
     /setup events [channel]                      event reminders                 (was /seteventalerts)
     /setup minecraft marquee | welcome | postcards                               (was /mc marquee, welcome, postcards)
+    /setup osrs flexing | clan                   OSRS drop flexing and the clan, per server (were .env settings)
     /setup osrs-webhook                          replace a leaked flexing webhook (was /osrs rotate-webhook)
     /setup people vip | ban | reset | check | vips | banned            (was /grantvipuser, /grantbanuser, ...)
 
@@ -29,6 +30,9 @@ from cogs.permissions import is_vip
 from cogs.ranks import MAX_XP
 from ranks.ladder import DEFAULT_MIN_XP
 
+# The `everywhere` option on /setup people vip, ban and reset
+EVERYWHERE = "Bot-wide VIPs only: in every server the bot is in, not just this one"
+
 FEATURE_NOT_RUNNING = "That feature isn't running right now (its part of the bot didn't load). The log says why."
 
 # /setup show, top to bottom: (field title, the cog that knows about it)
@@ -44,6 +48,8 @@ SHOW_ORDER = [
 @app_commands.guild_only()
 # Out of the / menu for everyone without Manage Server. Discord's own setting, so the owner can change who sees it.
 @app_commands.default_permissions(manage_guild=True)
+# Every command is a method here, and so is every helper the buttons and /setup call: many on purpose
+# pylint: disable-next=too-many-public-methods
 class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set the bot up for this server"):
     """/setup: the server's one-time settings, hidden from members"""
 
@@ -52,6 +58,7 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
     voice = app_commands.Group(name="voice", description="Personal voice channels")
     minecraft = app_commands.Group(name="minecraft", description="Minecraft: the marquee, welcomes and postcards")
     people = app_commands.Group(name="people", description="Who's a VIP and who's banned from the bot")
+    osrs = app_commands.Group(name="osrs", description="Old School RuneScape: drop flexing and the clan")
 
     def __init__(self, bot):
         logging.info("Setup cog initialized.")
@@ -79,7 +86,13 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
                 value = await cog.setup_summary(guild)  # each feature describes its own settings
             embed.add_field(name=title, value=value[:1024], inline=False)  # Discord: 1024 characters per field
         db = self.bot.db
-        embed.add_field(name="People", value=f"VIPs: {len(db.vips)} · Banned: {len(db.banned)}", inline=False)
+        here_vips, here_banned = len(db.guild_vips.get(guild.id, ())), len(db.guild_banned.get(guild.id, ()))
+        embed.add_field(
+            name="People",
+            value=f"Here: {here_vips} VIPs (plus anyone who can Manage Server) · {here_banned} banned\n"
+            f"Everywhere: {len(db.vips)} VIPs · {len(db.banned)} banned",
+            inline=False,
+        )
         embed.set_footer(text="⚠️ marks something that stops a feature working. Change anything with /setup.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -118,6 +131,12 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
     async def ladder_tidy(self, interaction: discord.Interaction) -> None:
         if cog := await self.feature(interaction, "Ranks"):
             await cog.tidy(interaction)
+
+    @ladder.command(name="history", description="VIP: everyone's XP from before XP was per server counts here only")
+    @is_vip()
+    async def ladder_history(self, interaction: discord.Interaction) -> None:
+        if cog := await self.feature(interaction, "Ranks"):
+            await cog.claim_history(interaction)
 
     # ---- /setup voice
 
@@ -183,7 +202,31 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
         if cog := await self.feature(interaction, "Minecraft"):
             await cog.set_postcards(interaction, channel)
 
-    # ---- /setup osrs-webhook
+    # ---- /setup osrs flexing | clan, and /setup osrs-webhook
+
+    @osrs.command(name="flexing", description="VIP: where OSRS drops (and deaths) get flexed. No channel = off")
+    @app_commands.describe(
+        channel="Where drops go (leave out to switch flexing off)",
+        deaths="Where deaths go, for anyone who wants theirs shown (leave out for no deaths channel)",
+    )
+    @is_vip()
+    async def osrs_flexing(
+        self,
+        interaction: discord.Interaction,
+        channel: Optional[discord.TextChannel] = None,
+        deaths: Optional[discord.TextChannel] = None,
+    ) -> None:
+        if cog := await self.feature(interaction, "Osrs"):
+            await cog.set_flexing(interaction, channel, deaths)
+
+    @osrs.command(name="clan", description="VIP: this server's OSRS clan, by its Wise Old Man group. Empty = no clan")
+    @app_commands.describe(group="The number in the group's Wise Old Man link (wiseoldman.net/groups/7117 → 7117)")
+    @is_vip()
+    async def osrs_clan(
+        self, interaction: discord.Interaction, group: Optional[app_commands.Range[int, 1, 10_000_000]] = None
+    ) -> None:
+        if cog := await self.feature(interaction, "Osrs"):
+            await cog.set_clan(interaction, group)
 
     @app_commands.command(name="osrs-webhook", description="VIP: replace a leaked OSRS flexing webhook")
     @is_vip()
@@ -193,26 +236,28 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
 
     # ---- /setup people (Morgan's permission commands, from cogs/permissions.py)
 
-    @people.command(name="vip", description="VIP: make someone a VIP")
-    @app_commands.describe(user="Who gets VIP")
+    @people.command(name="vip", description="VIP: make someone a VIP in this server")
+    @app_commands.describe(user="Who gets VIP", everywhere=EVERYWHERE)
     @is_vip()
-    async def people_vip(self, interaction: discord.Interaction, user: discord.User) -> None:
+    async def people_vip(self, interaction: discord.Interaction, user: discord.User, everywhere: bool = False) -> None:
         if cog := await self.feature(interaction, "Permissions"):
-            await cog.grant_vip_user(interaction, user)
+            await cog.grant_vip_user(interaction, user, everywhere)
 
-    @people.command(name="ban", description="VIP: ban someone from using the bot")
-    @app_commands.describe(user="Who gets banned from the bot")
+    @people.command(name="ban", description="VIP: ban someone from using the bot in this server")
+    @app_commands.describe(user="Who gets banned from the bot", everywhere=EVERYWHERE)
     @is_vip()
-    async def people_ban(self, interaction: discord.Interaction, user: discord.User) -> None:
+    async def people_ban(self, interaction: discord.Interaction, user: discord.User, everywhere: bool = False) -> None:
         if cog := await self.feature(interaction, "Permissions"):
-            await cog.grant_ban_user(interaction, user)
+            await cog.grant_ban_user(interaction, user, everywhere)
 
-    @people.command(name="reset", description="VIP: take away someone's VIP or ban")
-    @app_commands.describe(user="Whose VIP or ban goes")
+    @people.command(name="reset", description="VIP: take away someone's VIP or ban in this server")
+    @app_commands.describe(user="Whose VIP or ban goes", everywhere=EVERYWHERE)
     @is_vip()
-    async def people_reset(self, interaction: discord.Interaction, user: discord.User) -> None:
+    async def people_reset(
+        self, interaction: discord.Interaction, user: discord.User, everywhere: bool = False
+    ) -> None:
         if cog := await self.feature(interaction, "Permissions"):
-            await cog.reset_permissions(interaction, user)
+            await cog.reset_permissions(interaction, user, everywhere)
 
     @people.command(name="check", description="VIP: is someone a VIP, banned, or neither?")
     @app_commands.describe(user="Who to check")

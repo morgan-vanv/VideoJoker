@@ -42,20 +42,23 @@ _See `DESIGNDOCUMENT.md` for information on what might come in the future_
 - **@VideoJoker ping** (*Admins: type it as a message, mentioning the bot. It answers "pong" and the version that's running. It's not a slash command, so it stays out of the `/` menu.*)
 
 ### Setup (VIPs only, hidden from everyone else's `/` menu)
-_Everything you set up once per server lives under `/setup`. Discord shows it only to people who can Manage Server; the owner can show it to another role in Server Settings → Integrations → VideoJoker. Every subcommand is VIP-only too._
+_Everything you set up once per server lives under `/setup`. Discord shows it only to people who can Manage Server; the owner can show it to another role in Server Settings → Integrations → VideoJoker. Every subcommand is VIP-only too. A VIP here is anyone who can Manage Server, anyone made a VIP for this server, or a bot-wide VIP (VIP in every server, given by another bot-wide VIP)._
 - **/setup show** (*Everything set up in this server, with ⚠️ on anything that stops a feature working. Only you see it.*)
 - **/setup ladder set [serfs] [swords] [lords] [swords_xp] [lords_xp]** (*Picks the three rank roles and the XP for the upper two.*)
 - **/setup ladder off** (*Stops handing out ranks. Nobody loses a role.*)
 - **/setup ladder tidy** (*Members wearing several ranks keep only their highest, and anyone with less XP than their rank needs is topped up to its minimum. Shows a preview first.*)
+- **/setup ladder history** (*Everyone's XP from before XP was counted per server lives in this server from now on. Until someone runs it, that old XP counts in every server.*)
 - **/setup voice set [hub] [staff]** (*Picks the personal-channel lobby and (optionally) the staff role that sees everything.*)
 - **/setup voice off** (*No new personal channels. Open ones stay until they empty; everyone's saved settings are kept.*)
 - **/setup events [channel]** (*The channel for this server's event reminders. Leave it empty to switch them off.*)
 - **/setup minecraft marquee [channel]** (*Keeps a Minecraft status card in a channel, updated every couple of minutes. Empty = off.*)
 - **/setup minecraft welcome [channel] [role]** (*Welcomes people once when they get the Minecraft role from onboarding. Empty = off.*)
 - **/setup minecraft postcards [channel]** (*Posts postcards from the server: first-timers on the network, deaths and advancements on Factions. Empty = off. Needs the booth.*)
+- **/setup osrs flexing [channel] [deaths]** (*Where OSRS drops, and the deaths people opt into, get flexed in this server. No channel switches flexing off.*)
+- **/setup osrs clan [group]** (*This server's OSRS clan, by its Wise Old Man group number. Empty means no clan.*)
 - **/setup osrs-webhook** (*Replaces a leaked OSRS flexing webhook and pings everyone to grab the new one.*)
-- **/setup people vip | ban | reset [user]** (*Gives VIP, bans someone from the bot, or takes either away.*)
-- **/setup people check [user]** / **vips** / **banned** (*Is someone a VIP or banned; everyone with VIP; everyone banned.*)
+- **/setup people vip | ban | reset [user] [everywhere]** (*Gives VIP, bans someone from the bot, or takes either away, in this server. `everywhere` does it in every server, for bot-wide VIPs only. Nobody but a bot-wide VIP can ban someone who's a VIP here.*)
+- **/setup people check [user]** / **vips** / **banned** (*Is someone a VIP or banned here; everyone with VIP; everyone banned, here and everywhere.*)
 
 ### Games Cog Commands
 - **/coinflip** (*Flips a virtual coin, returning either "Heads" or "Tails."*)
@@ -93,7 +96,7 @@ _Link your Java or Bedrock account, see who plays what, and check on the server 
 - **/mc shout [message]** (*Shouts into every awake mode's chat as `[Discord] You: message`. 50 USh to the bank (VIPs free); once every 5 minutes each, once every 30 seconds for everyone. Nobody awake to hear it = no charge. Needs the booth.*)
 
 ### Rank Ladder
-_Every message is 1 XP and every command 5 (once a minute: more commands within the minute earn nothing), and XP never resets. Your first message makes you **LOWLY SERFS**, then **SWORN SWORDS** (250 XP) and **LORDS** (1,000 XP). Ranks only go up, and you wear one at a time. When you climb, your next slash command in that server comes with a private note (only you see it) about your new rank and what it unlocks. The bot needs Manage Roles and its role above the three ranks (SETUP_GUIDE step 5). See it on `/profile`; a VIP sets it up with `/setup ladder set`._
+_Every message is 1 XP and every command 5 (once a minute: more commands within the minute earn nothing), and XP never resets. XP counts per server: chatting in one server doesn't climb another's ladder (USh is one wallet everywhere). Your first message makes you **LOWLY SERFS**, then **SWORN SWORDS** (250 XP) and **LORDS** (1,000 XP). Ranks only go up, and you wear one at a time. When you climb, your next slash command in that server comes with a private note (only you see it) about your new rank and what it unlocks. The bot needs Manage Roles and its role above the three ranks (SETUP_GUIDE step 5). See it on `/profile`; a VIP sets it up with `/setup ladder set`._
 
 ### Personal Voice Channels Cog Commands
 _Join the lobby voice channel and the VJ makes you your own voice channel and moves you in. It's yours until the last person leaves. Buttons in your channel's chat (only you can use them) set it 🔓 Open, 🔒 Locked (everyone sees it, only guests join) or 👻 Hidden (only guests see it), and ➕ lets in / ➖ removes guests. Your mode and guest list are remembered for next time. The bot needs Manage Channels and Move Members in the personal channels category. A VIP switches it on with `/setup voice set`._

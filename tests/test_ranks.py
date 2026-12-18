@@ -391,3 +391,77 @@ async def test_an_existing_database_gets_the_notes_table(tmp_path):
         assert (await database.take_rank_up_note(GUILD, 1)).tier == 1
     finally:
         await database.close()
+
+
+# ---- XP per server (2026-12-18): guild_xp, plus the frozen history from before
+
+
+OTHER_GUILD = 6000
+
+
+async def test_xp_is_counted_per_server(db):
+    assert await db.add_message_xp(GUILD, 1) == 1
+    assert await db.add_command_xp(GUILD, 1) == 6
+    assert await db.add_message_xp(OTHER_GUILD, 1) == 1  # chatting elsewhere starts from zero there
+    totals = await db.get_guild_xp_totals(GUILD, 1)
+    assert (totals.messages, totals.commands, totals.bonus, totals.total) == (1, 1, 0, 6)
+    assert await db.get_guild_total_xp(OTHER_GUILD) == {1: 1}
+    assert (await db.get_all_servers_xp_totals(1)).total == 7
+
+
+async def test_per_server_xp_still_writes_the_old_table_for_rollbacks(db):
+    await db.add_message_xp(GUILD, 1)
+    await db.add_message_xp(OTHER_GUILD, 1)
+    assert await db.add_command_xp(None, 1) is None  # a command in a DM belongs to no server
+    assert await db.get_xp(1) == (2, 1)  # older code reads this table: it still sees everything
+
+
+async def test_top_up_is_per_server_and_never_lowers(db):
+    await db.add_message_xp(GUILD, 1)
+    assert await db.top_up_guild_xp(GUILD, 1, 250) == 250
+    assert (await db.get_guild_xp_totals(GUILD, 1)).bonus == 249
+    assert await db.top_up_guild_xp(GUILD, 1, 100) == 250
+    assert await db.get_guild_total_xp(OTHER_GUILD) == {}  # the other server isn't touched
+    assert await db.top_up_guild_xp(GUILD, 2, 1000) == 1000  # someone the bot has never seen gets a row
+
+
+async def make_old_database(path, rows):
+    """A database as the code before per-server XP left it: just the xp table, with some XP in it."""
+    async with aiosqlite.connect(path) as conn:
+        await conn.execute(
+            "CREATE TABLE xp (user_id INTEGER PRIMARY KEY, server_xp INTEGER DEFAULT 0, bot_xp INTEGER DEFAULT 0)"
+        )
+        await conn.executemany("INSERT INTO xp VALUES (?, ?, ?)", rows)
+        await conn.commit()
+
+
+async def test_old_xp_counts_everywhere_until_it_gets_a_home(tmp_path):
+    path = tmp_path / "old.db"
+    await make_old_database(path, [(1, 10, 2)])  # 20 XP from before
+    database = Database(db_path=path)
+    await database.setup()
+    try:
+        assert await database.get_xp_history_home() is None
+        assert (await database.get_guild_xp_totals(GUILD, 1)).total == 20  # same as before the update
+        assert await database.add_message_xp(OTHER_GUILD, 1) == 21
+        await database.set_xp_history_home(GUILD)
+        assert (await database.get_guild_xp_totals(GUILD, 1)).total == 20  # the old XP lives here now
+        assert await database.get_guild_total_xp(OTHER_GUILD) == {1: 1}  # and only what was earned there
+        assert (await database.get_all_servers_xp_totals(1)).total == 21
+    finally:
+        await database.close()
+
+
+async def test_the_old_xp_is_frozen_once_and_never_counted_twice(tmp_path):
+    path = tmp_path / "old.db"
+    await make_old_database(path, [(1, 10, 0)])
+    database = Database(db_path=path)
+    await database.setup()
+    await database.add_message_xp(GUILD, 1)  # counted in guild_xp and in the old table
+    await database.close()
+    database = Database(db_path=path)  # a restart: the snapshot must not be taken again
+    await database.setup()
+    try:
+        assert (await database.get_guild_xp_totals(GUILD, 1)).total == 11
+    finally:
+        await database.close()
