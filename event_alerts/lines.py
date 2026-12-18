@@ -64,3 +64,6 @@ SET = (
 )
 OFF = "Event alerts are off for this server. Discord still notifies Interested people when an event starts."
 CANT_POST = "I can't post in {channel}. I need **{missing}** there."
+BAD_TIMES = (
+    "Nothing changed: {problem}. Several times go with commas, like `24h, 1h`; `default` goes back to the usual."
+)
