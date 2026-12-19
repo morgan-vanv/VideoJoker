@@ -50,7 +50,8 @@ _Everything you set up once per server lives under `/setup`. Discord shows it on
 - **/setup ladder history** (*Everyone's XP from before XP was counted per server lives in this server from now on. Until someone runs it, that old XP counts in every server.*)
 - **/setup voice set [hub] [staff]** (*Picks the personal-channel lobby and (optionally) the staff role that sees everything.*)
 - **/setup voice off** (*No new personal channels. Open ones stay until they empty; everyone's saved settings are kept.*)
-- **/setup events [channel]** (*The channel for this server's event reminders. Leave it empty to switch them off.*)
+- **/setup events [channel] [times]** (*The channel for this server's event reminders, and how long before each event they go out (like `24h, 1h`; `default` for the usual). Leave the channel empty to switch them off.*)
+- **/setup features [feature] [on]** (*Switches music, OSRS, Minecraft, raffles or games on or off in this server. An off feature's commands say so and `/help` leaves it out.*)
 - **/setup minecraft marquee [channel]** (*Keeps a Minecraft status card in a channel, updated every couple of minutes. Empty = off.*)
 - **/setup minecraft welcome [channel] [role]** (*Welcomes people once when they get the Minecraft role from onboarding. Empty = off.*)
 - **/setup minecraft postcards [channel]** (*Posts postcards from the server: first-timers on the network, deaths and advancements on Factions. Empty = off. Needs the booth.*)
@@ -103,7 +104,7 @@ _Every message is 1 XP and every command 5 (once a minute: more commands within 
 _Join the lobby voice channel and the VJ makes you your own voice channel and moves you in. It's yours until the last person leaves. Buttons in your channel's chat (only you can use them) set it 🔓 Open, 🔒 Locked (everyone sees it, only guests join) or 👻 Hidden (only guests see it), and ➕ lets in / ➖ removes guests. Your mode and guest list are remembered for next time. The bot needs Manage Channels and Move Members in the personal channels category. A VIP switches it on with `/setup voice set`._
 
 ### Event Alerts Cog Commands
-_Discord's own events (Events, top of the channel list) do the scheduling, weekly repeats and "Interested". The VJ adds a heads-up before each event (the day before and an hour before) pinging everyone marked Interested, and posts when an event's time or place changes or it's cancelled. No commands for any of that: it follows the events. The bot needs Send Messages and Embed Links in the alert channel. Reminder times: `EVENT_ALERT_TIMES` in `.env`. A VIP picks the channel with `/setup events`._
+_Discord's own events (Events, top of the channel list) do the scheduling, weekly repeats and "Interested". The VJ adds a heads-up before each event (the day before and an hour before) pinging everyone marked Interested, and posts when an event's time or place changes or it's cancelled. No commands for any of that: it follows the events. The bot needs Send Messages and Embed Links in the alert channel. Each server can pick its own reminder times with `/setup events`; the default is the day before and an hour before (or `EVENT_ALERT_TIMES` in `.env`). A VIP picks the channel with `/setup events`._
 
 ### Raffle Cog Commands
 _Put up a prize, people react 🎟️ on the raffle card to enter, and the winner is drawn when time's up (it survives restarts). Bots, banned users and the host can't win. One running raffle per person per server._

@@ -5,8 +5,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from core.database import Database
+from core.features import feature_of_cog
 from core.custom_exceptions import ExecutingUserNotVIPError
 from core.version import get_version
+
+# What a command answers in a server where its feature is switched off (/setup features)
+FEATURE_OFF = "📼 That reel isn't showing in this server. A VIP can switch it on with `/setup features`."
 
 
 class VideoJoker(commands.Bot):
@@ -154,6 +158,12 @@ class VideoJoker(commands.Bot):
                 "Banned user %s (ID: %s) attempted to use a command.", interaction.user.name, interaction.user.id
             )
             await interaction.response.send_message("🚫 You are banned from using this bot.", ephemeral=True)
+            return False
+        # Feature switches (core/features.py): a command from a feature that's off in this server doesn't run
+        cog = getattr(interaction.command, "binding", None)  # the cog a slash command lives in, if any
+        if not self.db.feature_on(interaction.guild_id, feature_of_cog(getattr(cog, "qualified_name", None))):
+            if interaction.type is discord.InteractionType.application_command:  # not while typing (autocomplete)
+                await interaction.response.send_message(FEATURE_OFF, ephemeral=True)
             return False
         return True
 

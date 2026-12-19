@@ -10,8 +10,9 @@ It also notifies the Interested people when an event starts. What it doesn't do,
 2. A notice when someone edits an event in Discord and its time or location changes, or it's cancelled, pinging
    the people who were Interested. There's no command for this: the bot just watches the edits.
 
-The one command, /setup events [channel], switches it on for a server (with a channel) or off (without one).
-The reminder times are one setting for the whole bot: EVENT_ALERT_TIMES in .env (e.g. "24h,1h"), optional.
+The one command, /setup events [channel] [times], switches it on for a server (with a channel) or off (without one).
+Each server can pick its own reminder times ("24h, 1h"); without them it gets the bot's default: EVENT_ALERT_TIMES in
+.env (optional), or the day before and an hour before.
 
 Needs, in the alert channel: View Channel, Send Messages and Embed Links (for the event card). Nothing else: the
 bot never makes or edits events, and Discord sends event changes with the default intents.
@@ -85,9 +86,11 @@ class EventAlerts(commands.Cog):
     def __init__(self, bot):
         logging.info("Event alerts cog initialized.")
         self.bot = bot
-        self.reminders = reminders_from_env()
+        self.reminders = reminders_from_env()  # the default, for servers that didn't pick their own
         # Server id -> alert channel id, for every server with alerts on. Kept in memory: read every minute.
         self.channels: dict[int, int] = {}
+        # Server id -> its own reminder times, for servers that picked some with /setup events
+        self.times: dict[int, tuple[int, ...]] = {}
         # Event id -> who's marked Interested (user ids). Memory only: filled from Discord at startup, then kept up
         # to date as people click. It's for the cancel notice, when the event is gone and Discord can't be asked.
         self.interested: dict[int, set[int]] = {}
@@ -98,6 +101,11 @@ class EventAlerts(commands.Cog):
 
     async def cog_load(self):
         self.channels = await self.bot.db.get_event_alert_channels()
+        for guild_id, text in (await self.bot.db.get_event_alert_times()).items():
+            try:
+                self.times[guild_id] = rules.parse_reminders(text)
+            except ValueError as error:  # can't happen through /setup events, which checks first; just in case
+                logging.warning("Event alerts in server %s: reminder times %s. Using the default.", guild_id, error)
         long_ago = discord.utils.utcnow() - FORGET_AFTER
         await self.bot.db.forget_event_reminders_before(int(long_ago.timestamp()))
         if self.channels:
@@ -123,6 +131,10 @@ class EventAlerts(commands.Cog):
         self.warned.add((guild.id, problem))
         logging.warning("Event alerts in '%s': %s", guild.name, problem)
 
+    def reminders_for(self, guild_id: int) -> tuple[int, ...]:
+        """This server's reminder times (minutes before the start), or the bot's default."""
+        return self.times.get(guild_id, self.reminders)
+
     def alert_channel(self, guild: discord.Guild) -> Optional[discord.TextChannel]:
         """The server's alert channel, if alerts are on there and the bot can post in it."""
         channel_id = self.channels.get(guild.id)
@@ -147,16 +159,24 @@ class EventAlerts(commands.Cog):
         channel = guild.get_channel(channel_id)
         if channel is None:
             return "⚠️ The alert channel is gone (deleted?). Run `/setup events` again."
-        text = f"{channel.mention}, {rules.describe_reminders(self.reminders)} before each event"
+        text = f"{channel.mention}, {rules.describe_reminders(self.reminders_for(guild.id))} before each event"
         if needs := missing(channel):
             text += f"\n⚠️ Missing in {channel.mention}: {', '.join(needs)}"
         return text
 
-    async def set_event_alerts(self, interaction: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+    async def set_event_alerts(
+        self,
+        interaction: discord.Interaction,
+        channel: Optional[discord.TextChannel] = None,
+        times: Optional[str] = None,
+    ):
+        """/setup events [channel] [times]. times: "24h, 1h" style, or "default"; left out, the server keeps what it
+        had (so moving the channel doesn't reset the times)."""
         guild = interaction.guild
         if channel is None:
             await self.bot.db.clear_event_alert_channel(guild.id)
             self.channels.pop(guild.id, None)
+            self.times.pop(guild.id, None)  # the row (and its times) is gone
             logging.info("Event alerts: switched off in '%s'.", guild.name)
             await interaction.response.send_message(lines.OFF, ephemeral=True)
             return
@@ -166,14 +186,30 @@ class EventAlerts(commands.Cog):
                 lines.CANT_POST.format(channel=channel.mention, missing=", ".join(needs)), ephemeral=True
             )
             return
+        reminders = None
+        if times is not None and times.strip().lower() != "default":
+            try:
+                reminders = rules.parse_reminders(times)
+            except ValueError as error:
+                await interaction.response.send_message(lines.BAD_TIMES.format(problem=error), ephemeral=True)
+                return
 
         await self.bot.db.set_event_alert_channel(guild.id, channel.id)
         self.channels[guild.id] = channel.id
+        if times is not None:
+            # Stored the way the bot reads it back, so what /setup show says is what's saved
+            saved = ", ".join(rules.describe_reminders((minutes,)) for minutes in reminders) if reminders else None
+            await self.bot.db.set_event_alert_times(guild.id, saved)
+            if reminders:
+                self.times[guild.id] = reminders
+            else:
+                self.times.pop(guild.id, None)
         # A fresh start for this server's warnings: if the new channel breaks too, the log should say so again
         self.warned = {(guild_id, problem) for guild_id, problem in self.warned if guild_id != guild.id}
         logging.info("Event alerts: on in '%s', posting in #%s.", guild.name, channel.name)
         await interaction.response.send_message(
-            lines.SET.format(times=rules.describe_reminders(self.reminders), channel=channel.mention), ephemeral=True
+            lines.SET.format(times=rules.describe_reminders(self.reminders_for(guild.id)), channel=channel.mention),
+            ephemeral=True,
         )
 
     # ---- who's Interested
@@ -229,7 +265,11 @@ class EventAlerts(commands.Cog):
             sent = await self.bot.db.get_sent_event_reminders(event.id, starts_at)
             # armed_since: when the event was made (Discord ids carry their creation time)
             due = rules.due_reminders(
-                event.start_time, now, self.reminders, sent, armed_since=discord.utils.snowflake_time(event.id)
+                event.start_time,
+                now,
+                self.reminders_for(guild.id),
+                sent,
+                armed_since=discord.utils.snowflake_time(event.id),
             )
             if due.send is not None and not await self.post_reminder(channel, event):
                 continue  # Discord hiccup: try again next minute
@@ -316,7 +356,7 @@ class EventAlerts(commands.Cog):
             # Moved: the notice covers any reminder whose time has already passed for the new start
             now = discord.utils.utcnow()
             starts_at = int(event.start_time.timestamp())
-            due = rules.due_reminders(event.start_time, now, self.reminders, set(), armed_since=now)
+            due = rules.due_reminders(event.start_time, now, self.reminders_for(guild.id), set(), armed_since=now)
             if due.done:
                 await self.bot.db.mark_event_reminders_sent(event.id, starts_at, list(due.done))
             headline = lines.moved(event.name, event.start_time)

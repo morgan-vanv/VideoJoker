@@ -6,9 +6,10 @@ people who can Manage Server (the server owner can show it to another role in Se
 VideoJoker). Every subcommand is VIP-only on top of that, like the old commands were.
 
     /setup show                                  everything set up in this server, and anything that's wrong
+    /setup features [feature] [on]               switch music, OSRS, Minecraft, raffles or games on/off here
     /setup ladder set | off | tidy | history     the XP rank ladder              (was /ladder setup, off, tidy)
     /setup voice set | off                       personal voice channels         (was /personalvc setup, off)
-    /setup events [channel]                      event reminders                 (was /seteventalerts)
+    /setup events [channel] [times]              event reminders                 (was /seteventalerts)
     /setup minecraft marquee | welcome | postcards                               (was /mc marquee, welcome, postcards)
     /setup osrs flexing | clan                   OSRS drop flexing and the clan, per server (were .env settings)
     /setup osrs-webhook                          replace a leaked flexing webhook (was /osrs rotate-webhook)
@@ -28,10 +29,18 @@ from discord.ext import commands
 
 from cogs.permissions import is_vip
 from cogs.ranks import MAX_XP
+from core.features import FEATURES
 from ranks.ladder import DEFAULT_MIN_XP
 
 # The `everywhere` option on /setup people vip, ban and reset
 EVERYWHERE = "Bot-wide VIPs only: in every server the bot is in, not just this one"
+
+# /setup features replies
+FEATURE_ON_REPLY = "🎬 **{feature}** is on in this server."
+FEATURE_OFF_REPLY = (
+    "📼 **{feature}** is off in this server: its commands say so, and `/help` leaves it out. "
+    "To hide them from the / menu too: Server Settings → Integrations → VideoJoker."
+)
 
 FEATURE_NOT_RUNNING = "That feature isn't running right now (its part of the bot didn't load). The log says why."
 
@@ -87,6 +96,10 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
                 value = await cog.setup_summary(guild)  # each feature describes its own settings
             embed.add_field(name=title, value=value[:1024], inline=False)  # Discord: 1024 characters per field
         db = self.bot.db
+        off = [FEATURES[key].label for key in FEATURES if not db.feature_on(guild.id, key)]
+        embed.add_field(
+            name="Switched off", value=", ".join(off) if off else "Nothing: every feature is on.", inline=False
+        )
         here_vips, here_banned = len(db.guild_vips.get(guild.id, ())), len(db.guild_banned.get(guild.id, ()))
         embed.add_field(
             name="People",
@@ -96,6 +109,26 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
         )
         embed.set_footer(text="⚠️ marks something that stops a feature working. Change anything with /setup.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    # ---- /setup features
+
+    @app_commands.command(name="features", description="VIP: switch a part of the bot on or off in this server")
+    @app_commands.describe(feature="Which part", on="On or off")
+    @app_commands.choices(
+        feature=[app_commands.Choice(name=feature.label, value=key) for key, feature in FEATURES.items()]
+    )
+    @is_vip()
+    async def features(self, interaction: discord.Interaction, feature: app_commands.Choice[str], on: bool) -> None:
+        await self.bot.db.set_feature(interaction.guild_id, feature.value, on)
+        logging.info(
+            "Feature %s switched %s in '%s' by %s",
+            feature.value,
+            "on" if on else "off",
+            interaction.guild.name,
+            interaction.user.id,
+        )
+        text = FEATURE_ON_REPLY if on else FEATURE_OFF_REPLY
+        await interaction.response.send_message(text.format(feature=feature.name), ephemeral=True)
 
     # ---- /setup ladder
 
@@ -162,11 +195,19 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
     # ---- /setup events
 
     @app_commands.command(name="events", description="VIP: where event reminders go (leave empty to switch them off)")
-    @app_commands.describe(channel="Where reminders and changes to this server's events go (empty = alerts off)")
+    @app_commands.describe(
+        channel="Where reminders and changes to this server's events go (empty = alerts off)",
+        times="How long before each event, like 24h, 1h or 15m (default = the usual; leave out to keep what's set)",
+    )
     @is_vip()
-    async def events(self, interaction: discord.Interaction, channel: Optional[discord.TextChannel] = None) -> None:
+    async def events(
+        self,
+        interaction: discord.Interaction,
+        channel: Optional[discord.TextChannel] = None,
+        times: Optional[app_commands.Range[str, 1, 100]] = None,
+    ) -> None:
         if cog := await self.feature(interaction, "EventAlerts"):
-            await cog.set_event_alerts(interaction, channel)
+            await cog.set_event_alerts(interaction, channel, times)
 
     # ---- /setup bugreports
 
