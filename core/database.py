@@ -144,6 +144,8 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
         # Per server (2026-12): guild_id -> user ids. A server VIP can run that server's /setup and nothing else.
         self.guild_vips: dict[int, set[int]] = {}
         self.guild_banned: dict[int, set[int]] = {}
+        # guild_id -> the features switched off there (core/features.py). Everything else is on.
+        self.features_off: dict[int, set[str]] = {}
         self.conn: Optional[aiosqlite.Connection] = None
         self.lock = asyncio.Lock()
 
@@ -166,6 +168,16 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
                 user_id INTEGER NOT NULL,
                 role TEXT NOT NULL CHECK(role IN ('VIP', 'BANNED')),
                 PRIMARY KEY (guild_id, user_id)
+            )
+        ''')
+        # Feature switches per server (core/features.py, /setup features). No row = on. enabled rather than an
+        # "off" list, so a future feature could start off without a schema change.
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS guild_features (
+                guild_id INTEGER NOT NULL,
+                feature TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, feature)
             )
         ''')
         await self.conn.execute('''
@@ -389,6 +401,9 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
         # Added 2026-11 for the rank ladder: XP given rather than earned (see TOTAL_XP_SQL). A new column with a
         # default is forward-compatible: older code simply never looks at it.
         await self._add_column_if_missing("xp", "bonus_xp", "INTEGER NOT NULL DEFAULT 0")
+        # Added 2026-12: each server's own reminder times for event alerts, as typed ("24h, 1h"). NULL = the bot's
+        # default (EVENT_ALERT_TIMES in .env, or the day before and an hour before).
+        await self._add_column_if_missing("event_alert_channels", "reminder_times", "TEXT")
         # XP per server (Morgan, 2026-12-18: the bot now lives in several servers, and chatting in one shouldn't
         # climb another's ladder). Same three counts as the xp table, one row per person per server.
         await self.conn.execute('''
@@ -448,6 +463,10 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
             for guild_id, user_id, role in await cursor.fetchall():
                 cache = self.guild_vips if role == 'VIP' else self.guild_banned
                 cache.setdefault(guild_id, set()).add(user_id)
+
+        async with self.conn.execute("SELECT guild_id, feature FROM guild_features WHERE enabled = 0") as cursor:
+            for guild_id, feature in await cursor.fetchall():
+                self.features_off.setdefault(guild_id, set()).add(feature)
 
         # Owner is implicitly VIP (0 means OWNER isn't set, and 0 isn't a real user)
         if self.owner_id:
@@ -539,6 +558,24 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
     def is_banned(self, user_id: int, guild_id: Optional[int]) -> bool:
         """Banned bot-wide, or in this server (guild_id None in DMs: only bot-wide bans count there)."""
         return user_id in self.banned or (guild_id is not None and user_id in self.guild_banned.get(guild_id, ()))
+
+    async def set_feature(self, guild_id: int, feature: str, enabled: bool) -> None:
+        """Switches a feature on or off in one server."""
+        await self._execute(
+            """
+            INSERT INTO guild_features (guild_id, feature, enabled) VALUES (?, ?, ?)
+            ON CONFLICT(guild_id, feature) DO UPDATE SET enabled = excluded.enabled
+        """,
+            (guild_id, feature, int(enabled)),
+        )
+        if enabled:
+            self.features_off.get(guild_id, set()).discard(feature)
+        else:
+            self.features_off.setdefault(guild_id, set()).add(feature)
+
+    def feature_on(self, guild_id: Optional[int], feature: Optional[str]) -> bool:
+        """Is this feature on here? Always yes in DMs (guild_id None) and for anything without a switch."""
+        return guild_id is None or feature is None or feature not in self.features_off.get(guild_id, ())
 
     # Economy Methods
     async def get_balance(self, user_id: int) -> int:
@@ -1231,6 +1268,17 @@ class Database:  # pylint: disable=too-many-public-methods,too-many-instance-att
         """,
             (guild_id, channel_id),
         )
+
+    async def get_event_alert_times(self) -> dict[int, str]:
+        """Every server with its own reminder times: server id -> the times as typed (e.g. "24h, 1h")."""
+        rows = await self._fetch_all(
+            "SELECT guild_id, reminder_times FROM event_alert_channels WHERE reminder_times IS NOT NULL"
+        )
+        return dict(rows)
+
+    async def set_event_alert_times(self, guild_id: int, times: Optional[str]) -> None:
+        """A server's own reminder times (None = back to the bot's default). Only for a server with alerts on."""
+        await self._execute("UPDATE event_alert_channels SET reminder_times = ? WHERE guild_id = ?", (times, guild_id))
 
     async def clear_event_alert_channel(self, guild_id: int) -> None:
         """Switches event alerts off for a server."""

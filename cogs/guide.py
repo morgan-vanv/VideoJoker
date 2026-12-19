@@ -19,6 +19,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.ranks import ladder_of
+from core.features import cogs_switched_off
 from guide import lines
 from guide.layout import AREAS
 from guide.pages import Facts, areas_on, clickable, everything, topic, tour
@@ -50,7 +51,8 @@ def lobby_mention(bot: commands.Bot, guild: Optional[discord.Guild]) -> Optional
 def facts_for(bot: commands.Bot, guild: Optional[discord.Guild]) -> Facts:
     minecraft = bot.get_cog("Minecraft")
     return Facts(
-        cogs=frozenset(bot.cogs),
+        # A feature switched off in this server (/setup features) hides its area, just like a cog that isn't loaded
+        cogs=frozenset(bot.cogs) - cogs_switched_off(bot.db.features_off.get(guild.id, set()) if guild else set()),
         ranks=rank_names(bot, guild),
         lobby=lobby_mention(bot, guild),
         booth=getattr(minecraft, "booth", None) is not None,
