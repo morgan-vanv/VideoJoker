@@ -51,6 +51,7 @@ SHOW_ORDER = [
     ("Event reminders", "EventAlerts"),
     ("Minecraft", "Minecraft"),
     ("Old School RuneScape", "Osrs"),
+    ("Bug reports", "BugReports"),
 ]
 
 
@@ -207,6 +208,15 @@ class Setup(commands.GroupCog, group_name="setup", group_description="VIP: set t
     ) -> None:
         if cog := await self.feature(interaction, "EventAlerts"):
             await cog.set_event_alerts(interaction, channel, times)
+
+    # ---- /setup bugreports
+
+    @app_commands.command(name="bugreports", description="VIP: where /bugreport posts reports (empty = owner's DMs)")
+    @app_commands.describe(channel="Where bug reports from this server go; leave empty to send them to the owner")
+    @is_vip()
+    async def bugreports(self, interaction: discord.Interaction, channel: Optional[discord.TextChannel] = None) -> None:
+        if cog := await self.feature(interaction, "BugReports"):
+            await cog.set_channel(interaction, channel)
 
     # ---- /setup minecraft
 

@@ -167,6 +167,16 @@ AREAS = [
         cogs=("Raffle",),
         main=False,
     ),
+    Area(
+        key="bugs",
+        emoji="🐞",
+        name="Something broken?",
+        tour="Something broken? `/bugreport` tells Morgan.",
+        intro="Tell Morgan what went wrong: a short form, only you see the reply.",
+        commands=[Cmd("bugreport", "What went wrong, and what you were doing.")],
+        cogs=("BugReports",),
+        main=False,
+    ),
 ]
 
 # Commands a member can run that don't belong on a page: /help itself
