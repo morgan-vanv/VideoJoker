@@ -1,7 +1,7 @@
 # The booth's image: a small Python web service, built from the repo root so it can copy booth/:
 #   docker build -f booth/Dockerfile -t videojoker-booth .
 # Same pinned Python as the bot's image (Dependabot bumps both).
-FROM python:3.14.10-slim-trixie
+FROM python:3.14.11-slim-trixie
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
